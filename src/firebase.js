@@ -228,7 +228,8 @@ export async function deleteStudent(studentId, onProgress = () => {}) {
 }
 
 function validateClassPassword(password) {
-  if (typeof password !== "string" || password.length < 6 || password.length > 128) throw new Error("Use a class password between 6 and 128 characters.");
+  if (typeof password !== "string" || password.length < 6) throw new Error("Firebase requires a password with at least 6 characters.");
+  if (password.length > 128) throw new Error("Use a class password up to 128 characters.");
 }
 
 async function getLoginKey(id) {

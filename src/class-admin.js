@@ -35,7 +35,7 @@ export function mountClassAdmin({ container, data, getClasses, getTeachers, getS
     status.hidden = false;
     status.textContent = message;
   }
-  dialog.addEventListener("close", () => { content.querySelectorAll('input[type="password"]').forEach(input => { input.value = ""; }); }, { signal });
+  dialog.addEventListener("close", () => { content.querySelectorAll('input[data-password-field]').forEach(input => { input.value = ""; }); }, { signal });
   dialog.addEventListener("cancel", event => { if (busy) event.preventDefault(); }, { signal });
   container.addEventListener("click", event => {
     const cancel = event.target.closest("[data-admin-cancel]");
@@ -56,7 +56,7 @@ export function mountClassAdmin({ container, data, getClasses, getTeachers, getS
       if (item.passwordUpdating) {
         open(`Finish password change - ${item.name}`, `<p>Continue updating student logins to the new class password. Keep this dialog open until the change finishes.</p><form data-admin-form>${actions("Continue password change")}</form>`, { type: "class-password-resume", id: item.id });
       } else {
-        open(`Change password - ${item.name}`, `<form class="stack-form" data-admin-form><label>New class password<input name="password" type="password" minlength="6" maxlength="128" autocomplete="new-password" required autofocus></label><label>Confirm password<input name="confirmPassword" type="password" minlength="6" maxlength="128" autocomplete="new-password" required></label><p class="small muted">This updates the logins for students in this class. Students cannot sign in while the change is running. Keep this dialog open; an interrupted change can be continued.</p>${actions("Change class password")}</form>`, { type: "class-password", id: item.id });
+        open(`Change password - ${item.name}`, `<form class="stack-form" data-admin-form><label>New class password<input name="password" type="text" data-password-field autocapitalize="off" autocorrect="off" spellcheck="false" minlength="6" maxlength="128" autocomplete="new-password" required autofocus></label><label>Confirm password<input name="confirmPassword" type="text" data-password-field autocapitalize="off" autocorrect="off" spellcheck="false" minlength="6" maxlength="128" autocomplete="new-password" required></label><p class="small muted">This updates the logins for students in this class. Students cannot sign in while the change is running. Keep this dialog open; an interrupted change can be continued.</p>${actions("Change class password")}</form>`, { type: "class-password", id: item.id });
       }
       return;
     }
