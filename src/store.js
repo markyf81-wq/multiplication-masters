@@ -5,6 +5,7 @@ import { gameStats, GAME_PAGE_SIZE } from "./game.js";
 const memory = { profiles: [], games: [], activeId: null, reads: new Map(), history: new Map() };
 const READ_TTL = 2 * 60 * 1000;
 let stopAccessWatch = null;
+let teacherPlayer = null;
 export const store = {
   configured: !!(firebaseConfig.apiKey && firebaseConfig.projectId && firebaseConfig.authDomain && firebaseConfig.appId),
   cloud: null, user: null, teacher: false, connectionError: null, onAccessRevoked: null,
@@ -60,6 +61,7 @@ function watchAccess(profile) {
 }
 
 export async function initialise() {
+  teacherPlayer = null;
   setActive(null);
   if (store.configured) {
     try {
@@ -67,6 +69,7 @@ export async function initialise() {
       store.user = await store.cloud.connect();
       if (store.user) {
         store.teacher = await store.cloud.isTeacher(store.user);
+        if (store.teacher) await loadTeacherMedals();
         const profile = store.teacher ? null : await store.cloud.resolveEnrolledStudent(store.user);
         if (profile) {
           cacheProfile(profile);
@@ -90,11 +93,26 @@ export function activeProfile() {
   return store.user && store.cloud?.signedInAs(store.user.uid) && !store.teacher && profile?.cloud && profile.ownerUid === store.user.uid && profile.active !== false && !profile.deleting ? profile : null;
 }
 
+export function playerProfile() {
+  const student = activeProfile();
+  if (student) return student;
+  if (!isTeacher() || !store.user || !store.cloud?.signedInAs(store.user.uid)) return null;
+  if (teacherPlayer?.ownerUid !== store.user.uid) teacherPlayer = {
+    id: `teacher:${store.user.uid}`, ownerUid: store.user.uid, nickname: "Teacher", teacher: true, medals: [],
+  };
+  return teacherPlayer;
+}
+
+async function loadTeacherMedals() {
+  const profile = playerProfile();
+  if (profile?.teacher) profile.medals = await store.cloud.teacherMedals();
+}
+
 function setActive(id) { memory.activeId = id; }
 
 export function isTeacher() { return store.teacher; }
 export function isSuperAdmin() { return store.teacher && store.cloud?.teacherAccess()?.role === "superadmin"; }
-export function ownClassId() { return store.teacher ? store.cloud?.teacherAccess()?.classId || null : null; }
+export function ownClassIds() { return store.teacher ? [...(store.cloud?.teacherAccess()?.classIds || [])] : []; }
 function requireSuperAdmin() {
   requireTeacher();
   if (!isSuperAdmin()) throw new Error("Only a super admin can manage other classes and teachers.");
@@ -119,6 +137,7 @@ async function loginWith(authenticate) {
   stopAccessWatch = null;
   try { store.user = await authenticate(store.cloud); }
   catch (error) { if (previousProfile && activeProfile()) watchAccess(previousProfile); throw error; }
+  teacherPlayer = null;
   memory.profiles = [];
   memory.games = [];
   memory.reads.clear();
@@ -129,6 +148,7 @@ async function loginWith(authenticate) {
   let profile;
   try {
     store.teacher = await store.cloud.isTeacher(store.user);
+    if (store.teacher) await loadTeacherMedals();
     profile = store.teacher ? null : await store.cloud.resolveEnrolledStudent(store.user);
   }
   catch (error) {
@@ -149,6 +169,7 @@ export async function logout() {
   const signedIn = store.user && store.cloud;
   store.user = null;
   store.teacher = false;
+  teacherPlayer = null;
   memory.profiles = [];
   memory.games = [];
   memory.reads.clear();
@@ -162,9 +183,14 @@ export async function classes() {
   return [...await cachedRead("classes", () => store.cloud.listClasses())];
 }
 
-export async function addClass(name) {
+export async function classPasswordFor(record) {
   requireTeacher();
-  const created = await store.cloud.createClass(name);
+  return store.cloud.classPasswordFor(record);
+}
+
+export async function addClass(name, password) {
+  requireTeacher();
+  const created = await store.cloud.createClass(name, password);
   invalidateReads("classes");
   invalidateReads("students:");
   return created;
@@ -202,6 +228,18 @@ export async function editStudent(id, nickname, className) {
   const profile = await store.cloud.editStudent(id, nickname, className);
   invalidateReads("students:");
   return cacheProfile(profile);
+}
+
+export async function setClassPassword(id, password, onProgress) {
+  requireTeacher();
+  try { await store.cloud.setClassPassword(id, password, onProgress); }
+  finally { invalidateReads("classes"); invalidateReads("students:"); }
+}
+
+export async function finishClassPasswordChange(id, onProgress) {
+  requireTeacher();
+  try { await store.cloud.finishClassPasswordChange(id, onProgress); }
+  finally { invalidateReads("classes"); invalidateReads("students:"); }
 }
 
 export async function assignClassTeacher(id, email) {
@@ -252,7 +290,7 @@ export async function setTeacherAccess(email, enabled) {
 
 function requireStudentResults(id) {
   if (!store.user || !store.cloud || (!isTeacher() && activeProfile()?.id !== id)) throw new Error("Sign in to view student results.");
-  if (isTeacher() && !isSuperAdmin() && (!ownClassId() || !memory.profiles.some(profile => profile.id === id && profile.className === ownClassId()))) throw new Error("You can only view results for students in your own class.");
+  if (isTeacher() && !isSuperAdmin() && (!ownClassIds().length || !memory.profiles.some(profile => profile.id === id && ownClassIds().includes(profile.className)))) throw new Error("You can only view results for students in your assigned classes.");
 }
 
 async function gamePage(id, range = {}, refresh = false) {
@@ -300,6 +338,12 @@ export async function reportGamesFor(id, range, { refresh = false } = {}) {
 }
 
 export async function saveGame(game) {
+  const player = playerProfile();
+  if (player?.teacher && game.studentId === player.id) {
+    const stats = gameStats(game);
+    if (stats.medal) player.medals = await store.cloud.awardTeacherMedal(game.table);
+    return;
+  }
   const profile = activeProfile();
   if (!profile || game.studentId !== profile.id) throw new Error("Sign in with your student account to record a game.");
   const updated = await store.cloud.saveGame(game);
@@ -310,6 +354,8 @@ export async function saveGame(game) {
 }
 
 export async function saveFirstRound(game) {
+  const player = playerProfile();
+  if (player?.teacher && game.studentId === player.id) return;
   const profile = activeProfile();
   if (!profile || game.studentId !== profile.id) throw new Error("Sign in with your student account to save the first round.");
   await store.cloud.saveFirstRound(game);

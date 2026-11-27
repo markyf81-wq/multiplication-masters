@@ -52,9 +52,8 @@ async function main() {
     if (!assignments.has(record.teacherEmail)) throw new Error('A class references a missing teacher. Resolve the assignment before migration.');
     assignments.get(record.teacherEmail).push(document.id);
   }
-  if ([...assignments.values()].some(ids => ids.length > 1)) throw new Error('A teacher has multiple classes. Resolve assignments before migration. Nothing changed.');
   if (teachers.size > 400) throw new Error('Use a paginated migration for this larger teacher roster. Nothing changed.');
-  console.log(`Preview: ${teachers.size} teacher approvals, ${classes.size} classes. Each teacher will have at most one class; teachers without an assignment start without a class.`);
+  console.log(`Preview: ${teachers.size} teacher approvals, ${classes.size} classes. All existing class assignments will be retained; teachers without an assignment start without classes.`);
   console.log('The selected teacher will become a super admin. Existing other super admins stay super admins. Student accounts, results and medals are unchanged.');
   if (!apply) { console.log('Preview only. No records changed.'); return; }
   if (await input.question('Type MIGRATE to apply these permission changes: ') !== 'MIGRATE') { console.log('Cancelled. Nothing changed.'); return; }
@@ -69,7 +68,7 @@ async function main() {
     if (!unchanged(teachers, liveTeachers) || !unchanged(classes, liveClasses)) throw new Error('Teacher/class records changed. Run the preview again.');
     for (const document of liveTeachers.docs) transaction.update(document.ref, {
       role: document.id === superEmail || document.data().role === 'superadmin' ? 'superadmin' : 'teacher',
-      classId: assignments.get(document.id)[0] || null,
+      classId: null, classIds: assignments.get(document.id),
     });
   });
   console.log('Teacher role migration completed. Publish the matching Firestore rules and deploy the matching app.');

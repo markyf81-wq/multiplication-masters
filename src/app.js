@@ -15,7 +15,7 @@ const studentImportDialog = document.querySelector("#student-import-dialog");
 const teacherAccessDialog = document.querySelector("#teacher-access-dialog");
 const studentManageDialog = document.querySelector("#student-manage-dialog");
 const state = {
-  route: "play", table: 6, game: null, stage: "intro", locked: false, adminBusy: false, classRecords: [],
+  route: "play", table: 6, game: null, stage: "intro", locked: false, adminBusy: false, classRecords: [], classPasswords: new Map(),
   cardStarted: 0, quizStarted: 0, deadline: 0, frame: 0,
   timers: new Set(), renderId: 0, targetRoute: null, detailProfile: null,
   teacherStudents: [], teacherCursor: null, teacherMore: false,
@@ -100,11 +100,10 @@ function updateHeader() {
 }
 
 function navigate(route, { force = false, keepDetail = false } = {}) {
-  if (data.isTeacher() && ["play", "medals", "game"].includes(route)) route = "teacher";
   if (data.isTeacher() && route === "progress" && (!keepDetail || !state.detailProfile)) route = "results";
   if (state.game && state.stage !== "complete" && state.route === "game" && route !== "game" && !force) {
     state.targetRoute = route;
-    confirmDialog.querySelector("p").textContent = state.firstRoundSaved
+    confirmDialog.querySelector("p").textContent = data.playerProfile()?.teacher ? "Leave this unfinished game?" : state.firstRoundSaved
       ? "First-round results are saved. The rest of this game will be discarded."
       : state.firstRoundSaving ? "The first-round save is still pending. Keep the game open to confirm it." : "This unfinished game won’t be saved.";
     confirmDialog.showModal();
@@ -136,12 +135,12 @@ async function render() {
 }
 
 function renderHome() {
-  const profile = data.activeProfile();
-  const summary = profile ? data.getSummary(profile) : { games: 0 };
+  const profile = data.playerProfile();
+  const summary = profile && !profile.teacher ? data.getSummary(profile) : { games: 0 };
   main.innerHTML = `
-    <section class="page-heading play-heading"><div><h1>Pick your <span>times table!</span></h1><p class="muted">12 cards. 5 seconds per answer.</p></div><span class="heading-character" aria-hidden="true">${medalArt(state.table, false)}</span></section>
+    <section class="page-heading play-heading"><div><h1>Pick your <span>times table!</span></h1><p class="muted">${profile?.teacher ? "Teacher play: rewards saved, game results not recorded." : "12 cards. 5 seconds per answer."}</p></div><span class="heading-character" aria-hidden="true">${medalArt(state.table, false)}</span></section>
     ${profile ? homeMedals(profile) : ""}
-    ${!profile ? `<section class="notice">${data.store.teacher ? 'You are signed in as a teacher. Switch to a student account to play.' : 'Sign in with your student account to play. Your teacher must add your account first.'}<button class="button" type="button" data-action="account">${data.store.user ? "Switch account" : "Sign in"}</button></section>` : ""}
+    ${!profile ? `<section class="notice">Sign in with an approved account to play.<button class="button" type="button" data-action="account">${data.store.user ? "Switch account" : "Sign in"}</button></section>` : ""}
     <section class="play-layout" id="table-picker" aria-labelledby="table-heading">
       <div class="table-panel"><div class="section-heading"><h2 id="table-heading">Choose a times table</h2></div>
         <div class="table-grid" role="group" aria-label="Choose a times table">${TABLES.map(table => {
@@ -151,7 +150,7 @@ function renderHome() {
         }).join("")}</div>
         <div class="start-row"><button class="button" type="button" data-action="${profile ? "prepare-game" : "account"}">${profile ? `Start game · ${state.table}×` : "Sign in to play"} ${icon("arrow")}</button></div>
       </div>
-      <aside class="side-column"><section class="medal-preview" style="--medal-colour:${medalFor(state.table).colour}"><span class="medal-preview-art" aria-hidden="true">${medalArt(state.table)}</span><div><span class="tiny-chip">${state.table}× medal</span><h2>${esc(medalFor(state.table).name)}</h2><p>${profile?.medals?.includes(state.table) ? "Collected!" : "12/12, then pass the quiz."}</p></div></section>${profile ? `<section class="journey-card"><h2>My progress</h2><div class="journey-stats"><div><strong>${summary.games}</strong><span>games</span></div><div><strong>${medalCount(profile)}<small>/12</small></strong><span>medals</span></div></div><a class="text-link" href="#progress" data-link="progress">View results ${icon("arrow")}</a></section>` : ""}
+      <aside class="side-column"><section class="medal-preview" style="--medal-colour:${medalFor(state.table).colour}"><span class="medal-preview-art" aria-hidden="true">${medalArt(state.table)}</span><div><span class="tiny-chip">${state.table}× medal</span><h2>${esc(medalFor(state.table).name)}</h2><p>${profile?.medals?.includes(state.table) ? "Collected!" : "12/12, then pass the quiz."}</p></div></section>${profile && !profile.teacher ? `<section class="journey-card"><h2>My progress</h2><div class="journey-stats"><div><strong>${summary.games}</strong><span>games</span></div><div><strong>${medalCount(profile)}<small>/12</small></strong><span>medals</span></div></div><a class="text-link" href="#progress" data-link="progress">View results ${icon("arrow")}</a></section>` : ""}
       </aside>
     </section>`;
 }
@@ -172,8 +171,8 @@ function medalShelf(profile, compact = false) {
 }
 
 function renderMedals() {
-  const profile = data.activeProfile();
-  if (!profile) { main.innerHTML = '<section class="empty-state"><h1>My medals</h1><p>Sign in with your student account to view medals.</p><button class="button" type="button" data-action="account">Sign in</button></section>'; return; }
+  const profile = data.playerProfile();
+  if (!profile) { main.innerHTML = '<section class="empty-state"><h1>My medals</h1><p>Sign in to view your medals.</p><button class="button" type="button" data-action="account">Sign in</button></section>'; return; }
   const complete = medalCount(profile) === 12;
   main.innerHTML = `<section class="page-heading"><h1>My medal collection</h1><p>Get 12/12 flashcards correct, then at least 19/20 in the quiz.</p></section><section class="panel medal-panel"><h2>${medalCount(profile)} of 12 medals</h2>${medalShelf(profile)}<div class="trophy-panel ${complete ? "earned" : ""}"><span class="trophy-drawing" aria-hidden="true">${icons.trophy}</span><div><h2>${complete ? "Trophy earned" : "Trophy"}</h2><p>Earn all 12 medals to complete the game.</p></div><strong>${medalCount(profile)} / 12</strong></div><button class="button" type="button" data-link="play">Choose a table</button></section>`;
 }
@@ -234,7 +233,12 @@ async function renderTeacher(renderId) {
       data.students(), data.classes(),
       data.isSuperAdmin() ? data.teachers().catch(error => ({ teachers: [], error })) : null,
     ]);
+    const passwords = await Promise.all(savedClasses.map(async record => {
+      try { return [record.id, { value: await data.classPasswordFor(record) }]; }
+      catch { return [record.id, { unavailable: true }]; }
+    }));
     if (renderId !== state.renderId) return;
+    state.classPasswords = new Map(passwords);
     const deletingClasses = new Set(savedClasses.filter(item => item.deleting).map(item => item.name));
     const classes = [...new Set([...savedClasses.map(item => item.name), ...(data.isSuperAdmin() ? result.students.flatMap(classNamesFor) : [])])]
       .filter(name => !deletingClasses.has(name))
@@ -245,14 +249,14 @@ async function renderTeacher(renderId) {
       teacherAccountMore: !!teacherResult?.more, teacherAccountError: teacherResult?.error || null,
     });
     main.removeAttribute("aria-busy");
-    main.innerHTML = `<section class="page-heading"><span class="eyebrow">TEACHER DESK</span><h1>Teacher desk</h1><p class="muted">${data.isSuperAdmin() ? "Manage all classes, students and teachers." : data.ownClassId() ? "Manage your class and its students." : "Create and name your class to start adding students."}</p></section><section class="panel"><div class="section-heading"><h2>Students & classes</h2><button class="text-link" type="button" data-action="refresh-teacher-data">Refresh</button></div><div class="teacher-tools"><label class="search-field"><span class="sr-only">Search students</span><input type="search" id="student-search" placeholder="Find a student…" value="${esc(state.filter)}"></label><label><span class="sr-only">Filter by class</span><select id="class-filter"><option value="">All classes</option>${classes.map(item => `<option ${state.classFilter === item.name ? "selected" : ""} value="${esc(item.name)}">${esc(item.name)}</option>`).join("")}</select></label></div><div id="student-list"></div><div class="load-more-row"><span id="student-count" class="small muted"></span><button class="button secondary small-button" type="button" data-action="load-students" ${state.teacherMore ? "" : "hidden"}>Load more students</button></div></section><div class="teacher-forms"><section class="panel"><h2>Add a class</h2><form id="class-form" class="stack-form"><label>Class name<input name="className" placeholder="e.g. 4F" maxlength="24" required pattern="([A-Za-z0-9 _]|-)+"></label><button class="button secondary" type="submit">Add class +</button></form></section><section class="panel"><h2>Add a student</h2><form id="student-form" class="stack-form"><div class="field-pair"><label>Name<input name="nickname" placeholder="e.g. Alex" maxlength="32" required></label><label>Class<select name="className" required><option value="">Choose a class</option>${classes.map(item => `<option value="${esc(item.name)}">${esc(item.name)}</option>`).join("")}</select></label></div><p class="small muted">Students sign in with their email and password, or Google account.</p><button class="button" type="submit">Add student +</button></form></section></div>`;
+    main.innerHTML = `<section class="page-heading"><span class="eyebrow">TEACHER DESK</span><h1>Teacher desk</h1><p class="muted">${data.isSuperAdmin() ? "Manage all classes, students and teachers." : data.ownClassIds().length ? "Manage your classes and their students." : "Create and name a class to start adding students."}</p></section><section class="panel"><div class="section-heading"><h2>Students & classes</h2><button class="text-link" type="button" data-action="refresh-teacher-data">Refresh</button></div><div class="teacher-tools"><label class="search-field"><span class="sr-only">Search students</span><input type="search" id="student-search" placeholder="Find a student…" value="${esc(state.filter)}"></label><label><span class="sr-only">Filter by class</span><select id="class-filter"><option value="">All classes</option>${classes.map(item => `<option ${state.classFilter === item.name ? "selected" : ""} value="${esc(item.name)}">${esc(item.name)}</option>`).join("")}</select></label></div><div id="student-list"></div><div class="load-more-row"><span id="student-count" class="small muted"></span><button class="button secondary small-button" type="button" data-action="load-students" ${state.teacherMore ? "" : "hidden"}>Load more students</button></div></section><div class="teacher-forms"><section class="panel"><h2>Add a class</h2><form id="class-form" class="stack-form"><label>Class name<input name="className" placeholder="e.g. 4F" maxlength="24" required pattern="([A-Za-z0-9 _]|-)+"></label><label>Class password<input name="classPassword" type="password" minlength="6" maxlength="128" autocomplete="new-password" required></label><label>Confirm class password<input name="confirmClassPassword" type="password" minlength="6" maxlength="128" autocomplete="new-password" required></label><button class="button secondary" type="submit">Add class +</button></form></section><section class="panel"><h2>Add a student</h2><form id="student-form" class="stack-form"><div class="field-pair"><label>Name<input name="nickname" placeholder="e.g. Alex" maxlength="32" required></label><label>Class<select name="className" required><option value="">Choose a class</option>${classes.map(item => `<option value="${esc(item.name)}">${esc(item.name)}</option>`).join("")}</select></label></div><p class="small muted">Students sign in with their email and password, or Google account.</p><button class="button" type="submit">Add student +</button></form></section></div>`;
     renderStudentList();
     addTeacherGuideLink();
     enhanceTeacherSetup();
     renderTeacherAccess();
     mountClassAdmin({
       container: main, data, getClasses: () => state.classRecords, getTeachers: () => state.teacherAccounts,
-      getStudents: () => state.teacherStudents, isCurrent: () => state.renderId === renderId && state.route === "teacher" && data.isTeacher(),
+      getStudents: () => state.teacherStudents, getClassPasswords: () => state.classPasswords, isCurrent: () => state.renderId === renderId && state.route === "teacher" && data.isTeacher(),
       isBusy: () => state.adminBusy, setBusy: busy => { state.adminBusy = busy; }, errorMessage,
       onChanged: async action => {
         if (action.type === "class-delete" && state.classFilter === action.id) state.classFilter = "";
@@ -291,7 +295,7 @@ function renderTeacherAccess() {
   const ownEmail = data.store.user.email.toLowerCase();
   const gameLink = new URL("#teacher", publicAppUrl).href;
   panel.innerHTML = `<div class="section-heading"><div><h2>Teachers</h2></div><span class="tiny-chip">Super admin controls</span></div>
-    <p class="muted">Teachers can create one class and manage only its students and results. Super admins manage all classes, students and teacher access. New teachers start without a class. Add their Google email, then share the game link.</p>
+    <p class="muted">Teachers can create multiple classes and manage only their assigned classes, students and results. Super admins manage all classes, students and teacher access. New teachers start without a class. Add their Google email, then share the game link.</p>
     <form id="teacher-access-form" class="teacher-access-form"><label>Teacher Google email<input name="email" type="email" required maxlength="254" autocomplete="off" placeholder="teacher@school.example"></label><button class="button secondary" type="submit">Add a teacher +</button></form>
     <p class="small muted">Adding a teacher opens an invitation in your email app. Check the From account and press Send. You can also share the link: <a class="text-link teacher-game-link" href="${esc(gameLink)}">${esc(gameLink)}</a></p>
     ${state.teacherAccountError ? `<p class="notice">Couldn’t load teachers. ${esc(errorMessage(state.teacherAccountError))}</p><button class="text-link" type="button" data-action="reload-teachers">Reload teachers →</button>` : `<div class="scroll-table"><table><thead><tr><th>Google account</th><th>Access</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody>${state.teacherAccounts.map(teacher => `<tr><th class="teacher-email">${esc(teacher.email)}${teacher.email === ownEmail ? ' <span class="small muted">(you)</span>' : ""}</th><td>${teacher.deleting ? "Deletion incomplete" : !teacher.enabled ? "Disabled" : teacher.role === "superadmin" ? "Super admin" : "Teacher"}</td><td>${teacher.email === ownEmail ? '<span class="small muted">Your current account</span>' : `${teacher.enabled ? `<a class="text-link teacher-invite-link" href="${esc(teacherInviteUrl(teacher.email))}">Invite by email</a>` : ""}${!teacher.deleting ? `<button class="text-link" type="button" data-teacher-email="${esc(teacher.email)}" data-teacher-enabled="${!teacher.enabled}">${teacher.enabled ? "Disable access" : "Restore access"}</button>` : ""}<button class="text-link danger-link" type="button" data-delete-teacher="${esc(teacher.email)}">${teacher.deleting ? "Finish deletion" : "Delete teacher"}</button>`}</td></tr>`).join("")}</tbody></table></div><div class="load-more-row"><span class="small muted">${state.teacherAccounts.length} teacher account${state.teacherAccounts.length === 1 ? "" : "s"} loaded</span><button class="button secondary small-button" type="button" data-action="load-teachers" ${state.teacherAccountMore ? "" : "hidden"}>Load more teachers</button></div>`}`;
@@ -306,7 +310,7 @@ function confirmTeacherAccess(email, enabled, { invite = false } = {}) {
   state.pendingTeacherAccess = { email, enabled, invite };
   document.querySelector("#teacher-access-title").textContent = enabled ? "Give teacher access?" : "Disable teacher access?";
   document.querySelector("#teacher-access-description").textContent = enabled
-    ? `${email} will have ${existingTeacher?.role === "superadmin" ? "super admin access to all classes, students and teacher management" : "teacher access to their own single class and its students. New teacher accounts start without a class"}. They must sign in using this Google account.${invite ? " An invitation will open in your email app, ready to send." : ""}`
+    ? `${email} will have ${existingTeacher?.role === "superadmin" ? "super admin access to all classes, students and teacher management" : "teacher access to their assigned classes and students. New teacher accounts start without a class"}. They must sign in using this Google account.${invite ? " An invitation will open in your email app, ready to send." : ""}`
     : `${email} will lose access to shared classes, student results and teacher management. Their account and student records won’t be deleted.`;
   document.querySelector("#teacher-access-status").textContent = "";
   teacherAccessDialog.querySelector('[data-action="confirm-teacher-access"]').textContent = enabled ? "Grant teacher access" : "Disable access";
@@ -327,15 +331,14 @@ function enhanceTeacherSetup() {
   const label = document.createElement("label");
   label.innerHTML = 'Email<input name="email" type="email" required maxlength="254" placeholder="student@school.example" autocomplete="off">';
   form.querySelector(".field-pair").after(label);
-  form.querySelector("p").textContent = "Adding a student also sets up their shared-password login. Only a super admin can move a student from another class.";
-  if (!data.isSuperAdmin() && data.ownClassId()) main.querySelector("#class-form").closest("section").hidden = true;
+  form.querySelector("p").textContent = "Adding a student also sets up their class-password login. Only a super admin can move a student from another class.";
   if (!state.teacherClasses.length) {
     const notice = document.createElement("p");
     notice.className = "notice";
-    notice.textContent = "Create and name your class before adding or importing students.";
+    notice.textContent = "Create and name a class before adding or importing students.";
     form.prepend(notice);
     form.querySelectorAll("input, select, button").forEach(field => { field.disabled = true; });
-  } else if (!data.isSuperAdmin()) form.elements.className.value = data.ownClassId();
+  } else if (state.teacherClasses.length === 1) form.elements.className.value = state.teacherClasses[0].name;
   const panel = document.createElement("section");
   panel.className = "panel student-import-panel";
   panel.innerHTML = `<div><h2>Import students</h2><p class="muted">Paste student names and Google emails from a spreadsheet.</p></div><button class="button secondary" type="button" data-action="open-student-import" ${state.teacherClasses.length ? "" : "disabled"}>Bulk import ${icon("arrow")}</button>`;
@@ -397,7 +400,7 @@ function renderStudentList() {
   const matching = state.teacherStudents.filter(profile =>
     `${profile.nickname} ${profile.email || ""}`.toLowerCase().includes(state.filter.trim().toLowerCase()));
   const classCounts = new Map();
-  for (const profile of matching) for (const name of data.isSuperAdmin() ? (classNamesFor(profile).length ? classNamesFor(profile) : [UNASSIGNED_CLASS]) : [data.ownClassId()]) {
+  for (const profile of matching) for (const name of data.isSuperAdmin() ? (classNamesFor(profile).length ? classNamesFor(profile) : [UNASSIGNED_CLASS]) : [profile.className]) {
     if (name) classCounts.set(name, (classCounts.get(name) || 0) + 1);
   }
   const classFilter = document.querySelector("#class-filter");
@@ -458,7 +461,7 @@ async function performStudentManagement() {
 }
 
 function prepareGame() {
-  const profile = data.activeProfile();
+  const profile = data.playerProfile();
   if (!profile) { openAccount(); return; }
   stopTimers();
   state.game = newGame(state.table, profile.id);
@@ -476,7 +479,7 @@ function prepareGame() {
 }
 
 function gameSessionIsValid() {
-  if (state.game && data.activeProfile()?.id === state.game.studentId) return true;
+  if (state.game && data.playerProfile()?.id === state.game.studentId) return true;
   stopTimers();
   state.stage = "intro";
   state.locked = true;
@@ -546,7 +549,7 @@ function renderGame() {
   const total = retry ? game.cards.filter(item => !item.initialCorrect).length : quiz ? 20 : 12;
   const correctCount = game.cards.filter(item => item.initialCorrect).length;
   const notYetCount = game.cards.filter(item => item.initialCorrect === false).length - (retry ? game.index : 0);
-  main.innerHTML = `<section class="game-top"><button class="text-link" type="button" data-link="play">← Leave game</button><span class="game-table-name">${game.table} TIMES TABLE</span><span class="game-medal-chip">${icon("medal")} ${medalCount(data.activeProfile())}<span>/12 medals</span></span></section>${retry || quiz ? `<section class="game-intro"><h1>${retry ? "Retries" : "Medal quiz"}</h1></section>` : ""}
+  main.innerHTML = `<section class="game-top"><button class="text-link" type="button" data-link="play">← Leave game</button><span class="game-table-name">${game.table} TIMES TABLE</span><span class="game-medal-chip">${icon("medal")} ${medalCount(data.playerProfile())}<span>/12 medals</span></span></section>${retry || quiz ? `<section class="game-intro"><h1>${retry ? "Retries" : "Medal quiz"}</h1></section>` : ""}
     <section class="game-board ${quiz ? "quiz-board" : retry ? "retry-board" : ""}" aria-label="${retry ? "Retry round" : quiz ? "Medal quiz" : "Flashcard round"}">
       ${quiz ? `<aside class="pile quiz-count"><h2>Correct</h2><strong>${game.quiz.correct}<small>/20</small></strong><p>${game.quiz.wrong} / 2 mistakes</p></aside>` : retry ? "" : `<aside class="pile got-pile"><h2>Got it</h2><strong>${correctCount}</strong><div class="pile-cards mint" aria-hidden="true"><span></span><span></span><span>✓</span></div></aside>`}
       <div class="card-centre"><div class="card-meta"><span>Card ${game.index + 1} of ${total}</span>${retry ? `<span class="retry-remaining">${icon("retry")} ${notYetCount} left</span>` : ""}<span id="timer-label" role="timer" aria-label="${quiz ? "Quiz time remaining" : "Time remaining"}">${retry ? "No timer" : quiz ? "60.0s" : "5.0s"}</span></div>${retry ? "" : '<div class="timer-track" role="progressbar" aria-label="Time remaining" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100"><span id="timer-fill"></span></div>'}
@@ -758,11 +761,11 @@ async function completeGame() {
 function renderResults() {
   const game = state.game;
   const stats = gameStats(game);
-  const profile = data.activeProfile();
+  const profile = data.playerProfile();
   const trophy = medalCount(profile) === 12;
   const headline = stats.medal ? (trophy ? "Trophy earned!" : medalFor(game.table).name) : "Game complete";
   const quizMessage = game.quiz && !stats.medal ? game.quiz.endedBecause === "mistakes" ? "Quiz ended: two incorrect answers." : "Quiz ended: time ran out." : "";
-  main.innerHTML = `<section class="results-heading">${stats.medal ? `<span class="earned-medal-art" aria-hidden="true">${medalArt(game.table)}</span>` : ""}<h1>${esc(headline)}</h1>${quizMessage ? `<p>${quizMessage}</p>` : ""}</section><section class="summary-grid results-stats">${summaryCard("Got it", stats.correct, "First round", "check")}${summaryCard("Not yet", stats.notYet, "First round", "retry")}${summaryCard("Average time", seconds(stats.averageMs), "Includes timeouts", "clock")}${summaryCard(game.quiz ? "Quiz result" : "Retry attempts", game.quiz ? `${game.quiz.correct}<small>/20</small>` : stats.retries, game.quiz ? `${seconds(game.quiz.durationMs)} · ${stats.medal ? "Passed" : "Not passed"}` : "", game.quiz ? "medal" : "retry")}</section><section class="panel results-panel"><h2>Card results</h2><div class="result-facts">${[...game.cards].sort((a, b) => a.multiplier - b.multiplier).map(card => `<div class="result-fact ${card.initialCorrect ? "first-time" : "practised"}"><span>${game.table} × ${card.multiplier} = <strong>${game.table * card.multiplier}</strong></span><small>${card.initialCorrect ? "First try" : `${card.retries.length} retry attempt${card.retries.length === 1 ? "" : "s"}`}</small></div>`).join("")}</div><p class="save-status ${state.saveError ? "notice" : ""}" id="save-status" role="status">${state.saving ? "Saving results…" : state.saveError ? `Save not confirmed. Keep this page open and retry. ${esc(state.saveError)}` : "Results saved."}</p>${state.saveError ? '<button type="button" class="text-link" data-action="sync">Retry cloud save</button>' : ""}<div class="results-actions"><button class="button" type="button" data-link="play">Back to tables</button><button class="button secondary" type="button" data-link="progress">My progress</button></div></section>`;
+  main.innerHTML = `<section class="results-heading">${stats.medal ? `<span class="earned-medal-art" aria-hidden="true">${medalArt(game.table)}</span>` : ""}<h1>${esc(headline)}</h1>${quizMessage ? `<p>${quizMessage}</p>` : ""}</section><section class="summary-grid results-stats">${summaryCard("Got it", stats.correct, "First round", "check")}${summaryCard("Not yet", stats.notYet, "First round", "retry")}${summaryCard("Average time", seconds(stats.averageMs), "Includes timeouts", "clock")}${summaryCard(game.quiz ? "Quiz result" : "Retry attempts", game.quiz ? `${game.quiz.correct}<small>/20</small>` : stats.retries, game.quiz ? `${seconds(game.quiz.durationMs)} · ${stats.medal ? "Passed" : "Not passed"}` : "", game.quiz ? "medal" : "retry")}</section><section class="panel results-panel"><h2>Card results</h2><div class="result-facts">${[...game.cards].sort((a, b) => a.multiplier - b.multiplier).map(card => `<div class="result-fact ${card.initialCorrect ? "first-time" : "practised"}"><span>${game.table} × ${card.multiplier} = <strong>${game.table * card.multiplier}</strong></span><small>${card.initialCorrect ? "First try" : `${card.retries.length} retry attempt${card.retries.length === 1 ? "" : "s"}`}</small></div>`).join("")}</div><p class="save-status ${state.saveError ? "notice" : ""}" id="save-status" role="status">${state.saving ? (profile?.teacher ? "Saving rewards..." : "Saving results…") : state.saveError ? `Save not confirmed. Keep this page open and retry. ${esc(state.saveError)}` : profile?.teacher ? (stats.medal ? "Medal saved. Teacher game results are not recorded." : "Teacher game results are not recorded.") : "Results saved."}</p>${state.saveError ? '<button type="button" class="text-link" data-action="sync">Retry cloud save</button>' : ""}<div class="results-actions"><button class="button" type="button" data-link="play">Back to tables</button>${profile?.teacher ? '<button class="button secondary" type="button" data-link="medals">My medals</button>' : '<button class="button secondary" type="button" data-link="progress">My progress</button>'}</div></section>`;
 }
 
 function openAccount() {
@@ -774,10 +777,21 @@ function openAccount() {
   status.textContent = "";
   const content = document.querySelector("#account-content");
   content.innerHTML = `${data.store.user ? `<div class="account-current"><div><strong>${data.store.teacher ? (data.isSuperAdmin() ? "Super admin" : "Teacher account") : esc(profile?.nickname || "Student account")}</strong><span>${esc(data.store.user.email)}</span>${profile ? `<span>Class ${esc(classLabel(profile))}</span>` : ""}</div></div>` : ""}
-    ${data.isTeacher() ? "" : `<form id="student-login-form" class="stack-form student-login-form"><h3>Student sign-in</h3><label>Email<input name="email" type="email" maxlength="254" autocomplete="username" autocapitalize="off" spellcheck="false" inputmode="email" required></label><label>Password<input name="password" type="password" autocomplete="current-password" required></label><button class="button" type="submit" ${data.store.configured ? "" : "disabled"}>Sign in</button></form><p class="account-login-divider">Or use Google</p>`}
+    ${data.isTeacher() ? "" : `<form id="student-login-form" class="stack-form student-login-form"><h3>Student sign-in</h3><label>Email<input name="email" type="email" maxlength="254" autocomplete="username" autocapitalize="off" spellcheck="false" inputmode="email" required></label><label>Class password<input name="password" type="password" autocomplete="current-password" required></label><button class="button" type="submit" ${data.store.configured ? "" : "disabled"}>Sign in</button></form><p class="account-login-divider">Or use Google</p>`}
     <button class="button google-button" type="button" data-action="google-login" ${data.store.configured ? "" : "disabled"}><span aria-hidden="true" class="google-g">G</span> ${data.store.user ? "Switch Google account" : "Sign in with Google"}</button>
     <p class="small muted account-login-note">Teachers use Google sign-in.</p>${!data.store.configured ? '<p class="notice">Sign-in is not configured. Contact your teacher.</p>' : ""}${data.isTeacher() ? '<button class="text-link account-signout" type="button" data-action="teacher-desk">Teacher desk →</button>' : ""}${data.store.user ? '<button class="text-link account-signout" type="button" data-action="signout">Sign out</button>' : ""}`;
   if (!accountDialog.open) accountDialog.showModal();
+}
+
+function clearTeacherViewData() {
+  state.classPasswords.clear();
+  state.classRecords = [];
+  state.teacherStudents = [];
+  state.teacherClasses = [];
+  state.teacherAccounts = [];
+  state.teacherAccountCursor = null;
+  state.teacherAccountMore = false;
+  state.detailProfile = null;
 }
 
 async function signInAccount(authenticate, button) {
@@ -791,9 +805,11 @@ async function signInAccount(authenticate, button) {
   button.setAttribute("aria-busy", "true");
   try {
     await authenticate();
+    clearTeacherViewData();
     accountDialog.close();
     await navigate(data.store.teacher ? "teacher" : "play");
   } catch (error) {
+    if (!data.store.user) clearTeacherViewData();
     if (accountDialog.open) {
       status.textContent = errorMessage(error);
       status.hidden = false;
@@ -924,11 +940,7 @@ async function handleAction(action, button) {
   }
   if (action === "signout") {
     await data.logout();
-    state.teacherStudents = [];
-    state.teacherClasses = [];
-    state.teacherAccounts = [];
-    state.teacherAccountCursor = null;
-    state.teacherAccountMore = false;
+    clearTeacherViewData();
     accountDialog.close();
     navigate("play", { force: true });
     return;
@@ -1038,7 +1050,9 @@ document.addEventListener("submit", async event => {
   if (button) button.disabled = true;
   try {
     if (form.id === "class-form") {
-      await data.addClass(className);
+      const password = String(fields.get("classPassword") || "");
+      if (password !== String(fields.get("confirmClassPassword") || "")) throw new Error("Class passwords must match.");
+      await data.addClass(className, password);
       toast(`Class ${className} is ready.`);
       navigate("teacher");
     } else if (form.id === "student-form") {
@@ -1053,7 +1067,10 @@ document.addEventListener("submit", async event => {
       notice.textContent = errorMessage(error);
     } else toast(errorMessage(error));
   }
-  finally { if (button?.isConnected) button.disabled = false; }
+  finally {
+    form.querySelectorAll('input[type="password"]').forEach(input => { input.value = ""; });
+    if (button?.isConnected) button.disabled = false;
+  }
 });
 
 function restrictAnswerInput(input) {

@@ -7,7 +7,7 @@ service cloud.firestore {
         && ((request.auth.token.firebase.sign_in_provider == 'google.com'
           && request.auth.token.email_verified == true)
           || (request.auth.token.firebase.sign_in_provider == 'password'
-            && (request.auth.token.get('studentPasswordLogin', false) == true || passwordStudent())));
+            && passwordStudent()));
     }
 
     function passwordStudent() {
@@ -16,7 +16,26 @@ service cloud.firestore {
       return !exists(/databases/$(database)/documents/teachers/$(request.auth.token.email.lower()))
         && enrolment.active == true && profile.get('active', true) == true
         && profile.get('deleting', false) == false && profile.email == request.auth.token.email.lower()
-        && profile.get('passwordLoginReady', false) == true && profile.ownerUid == request.auth.uid;
+        && (profile.get('passwordLoginReady', false) == true || request.auth.token.get('studentPasswordLogin', false) == true)
+        && profile.ownerUid == request.auth.uid && eligibleClass(profile)
+        && request.auth.token.get('auth_time', 0) >= profile.get('loginValidAfter', 0);
+    }
+
+    function eligibleClass(profile) {
+      return profile.className != ''
+        && exists(/databases/$(database)/documents/classes/$(profile.className))
+        && get(/databases/$(database)/documents/classes/$(profile.className)).data.get('deleting', false) == false
+        && get(/databases/$(database)/documents/classes/$(profile.className)).data.get('passwordUpdating', false) == false
+        && profile.get('loginKeyId', null) is string
+        && get(/databases/$(database)/documents/classes/$(profile.className)).data.get('loginKeyId', null) == profile.loginKeyId;
+    }
+
+    function profileLoginMatchesClass(profile) {
+      return profile.className == '' || (
+        profile.get('loginKeyId', null) is string
+        && (get(/databases/$(database)/documents/classes/$(profile.className)).data.loginKeyId == profile.loginKeyId
+          || (get(/databases/$(database)/documents/classes/$(profile.className)).data.get('passwordUpdating', false)
+            && get(/databases/$(database)/documents/classes/$(profile.className)).data.get('pendingLoginKeyId', null) == profile.loginKeyId)));
     }
 
     function teacher() {
@@ -35,9 +54,24 @@ service cloud.firestore {
       return teacher() && teacherRecord().get('role', 'teacher') == 'superadmin';
     }
 
+    function classIdsFor(profile) {
+      return profile.get('classIds', profile.get('classId', null) == null ? [] : [profile.classId]);
+    }
+
+    function addsOwnClass() {
+      let before = classIdsFor(resource.data);
+      let after = request.resource.data.classIds;
+      let added = after.removeAll(before);
+      return after.hasAll(before) && after.size() == before.size() + 1
+        && added.size() == 1 && added[0] is string
+        && !exists(/databases/$(database)/documents/classes/$(added[0]))
+        && getAfter(/databases/$(database)/documents/classes/$(added[0])).data.teacherEmail == request.auth.token.email.lower()
+        && getAfter(/databases/$(database)/documents/classes/$(added[0])).data.get('deleting', false) == false;
+    }
+
     function ownClass(classId) {
       return teacher() && classId is string && classId != ''
-        && teacherRecord().get('classId', null) == classId
+        && classId in classIdsFor(teacherRecord())
         && get(/databases/$(database)/documents/classes/$(classId)).data.teacherEmail == request.auth.token.email.lower();
     }
 
@@ -53,15 +87,17 @@ service cloud.firestore {
 
     function classAssignmentAfter(email, classId) {
       return email == null || (activeTeacher(email)
-        && getAfter(/databases/$(database)/documents/teachers/$(email)).data.classId == classId);
+        && classId in classIdsFor(getAfter(/databases/$(database)/documents/teachers/$(email)).data));
     }
 
     function validTeacher(profile, email) {
-      return profile.keys().hasOnly(['email', 'enabled', 'createdAt', 'invitedByUid', 'updatedAt', 'updatedByUid', 'deleting', 'role', 'classId'])
+      return profile.keys().hasOnly(['email', 'enabled', 'createdAt', 'invitedByUid', 'updatedAt', 'updatedByUid', 'deleting', 'role', 'classId', 'classIds'])
         && profile.email == email && email == email.lower()
         && email.size() > 0 && email.size() <= 254
         && profile.get('role', 'teacher') in ['teacher', 'superadmin']
         && (profile.get('classId', null) == null || (profile.classId is string && profile.classId.size() > 0 && profile.classId.size() <= 24))
+        && profile.get('classIds', []) is list
+        && profile.get('classIds', []).toSet().size() == profile.get('classIds', []).size()
         && profile.enabled is bool
         && profile.get('deleting', false) is bool
         && (!profile.get('deleting', false) || profile.enabled == false)
@@ -77,11 +113,36 @@ service cloud.firestore {
     }
 
     function validClass(record, classId) {
-      return record.keys().hasOnly(['name', 'teacherEmail', 'deleting'])
+      return record.keys().hasOnly(['name', 'teacherEmail', 'deleting', 'accessId', 'loginKeyId', 'pendingLoginKeyId', 'passwordUpdating'])
         && record.name == classId && classId.size() > 0 && classId.size() <= 24
         && (record.get('teacherEmail', null) == null || (record.teacherEmail is string
           && record.teacherEmail == record.teacherEmail.lower() && record.teacherEmail.size() <= 254))
-        && record.get('deleting', false) is bool;
+        && record.get('deleting', false) is bool
+        && record.get('passwordUpdating', false) is bool
+        && (record.get('accessId', null) == null || (record.accessId is string && record.accessId.size() > 0 && record.accessId.size() <= 64))
+        && (record.get('loginKeyId', null) == null || (record.loginKeyId is string && record.loginKeyId.size() > 0 && record.loginKeyId.size() <= 64))
+        && (record.get('pendingLoginKeyId', null) == null || (record.pendingLoginKeyId is string && record.pendingLoginKeyId.size() > 0 && record.pendingLoginKeyId.size() <= 64));
+    }
+
+    function classKeyMatches(record, keyId, classId) {
+      return keyId is string && keyId != ''
+        && getAfter(/databases/$(database)/documents/classPasswords/$(keyId)).data.classId == classId
+        && getAfter(/databases/$(database)/documents/classPasswords/$(keyId)).data.accessId == record.accessId;
+    }
+
+    function changesClassPassword(classId) {
+      return ownClass(classId)
+        && resource.data.get('deleting', false) == false
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['loginKeyId', 'pendingLoginKeyId', 'passwordUpdating'])
+        && (
+          (resource.data.get('passwordUpdating', false) == false && request.resource.data.passwordUpdating == true
+            && request.resource.data.loginKeyId == resource.data.loginKeyId
+            && classKeyMatches(request.resource.data, request.resource.data.pendingLoginKeyId, classId))
+          || (resource.data.get('passwordUpdating', false) == true && request.resource.data.passwordUpdating == false
+            && request.resource.data.pendingLoginKeyId == null
+            && request.resource.data.loginKeyId == resource.data.pendingLoginKeyId
+            && classKeyMatches(request.resource.data, request.resource.data.loginKeyId, classId))
+        );
     }
 
     function availableClass(name) {
@@ -119,7 +180,9 @@ service cloud.firestore {
     }
 
     function validProfile(profile) {
-      return profile.keys().hasOnly(['nickname', 'className', 'classNames', 'email', 'ownerUid', 'createdAt', 'medals', 'summary', 'active', 'deleting', 'passwordLoginReady'])
+      return profile.keys().hasOnly(['nickname', 'className', 'classNames', 'email', 'ownerUid', 'createdAt', 'medals', 'summary', 'active', 'deleting', 'passwordLoginReady', 'loginKeyId', 'loginValidAfter'])
+        && (profile.get('loginKeyId', null) == null || (profile.loginKeyId is string && profile.loginKeyId.size() > 0 && profile.loginKeyId.size() <= 64))
+        && profile.get('loginValidAfter', 0) is int && profile.get('loginValidAfter', 0) >= 0
         && profile.get('passwordLoginReady', false) is bool
         && profile.get('active', true) is bool
         && profile.get('deleting', false) is bool
@@ -151,7 +214,8 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/enrolments/$(email)).data.active == true
         && get(/databases/$(database)/documents/enrolments/$(email)).data.studentId == studentId
         && get(/databases/$(database)/documents/students/$(studentId)).data.get('active', true) == true
-        && get(/databases/$(database)/documents/students/$(studentId)).data.get('deleting', false) == false;
+        && get(/databases/$(database)/documents/students/$(studentId)).data.get('deleting', false) == false
+        && eligibleClass(get(/databases/$(database)/documents/students/$(studentId)).data);
     }
 
     function ownsStudent(studentId) {
@@ -163,10 +227,39 @@ service cloud.firestore {
       return (teacher() && managesProfile(get(/databases/$(database)/documents/students/$(studentId)).data)) || ownsStudent(studentId);
     }
 
-    // The shared student password is private provisioning configuration, never public source.
-    match /settings/studentLogin {
-      allow get: if teacher();
-      allow list, write: if false;
+    // Class passwords are immutable versions. Old versions let super admins safely move Unassigned students.
+    match /classPasswords/{keyId} {
+      allow get, list: if superAdmin() || (teacher()
+        && ownClass(resource.data.classId)
+        && resource.data.accessId == get(/databases/$(database)/documents/classes/$(resource.data.classId)).data.accessId);
+      allow create: if teacher()
+        && request.resource.data.keys().hasOnly(['classId', 'accessId', 'password', 'createdAt'])
+        && request.resource.data.classId is string && request.resource.data.classId != ''
+        && request.resource.data.accessId is string
+        && request.resource.data.password is string && request.resource.data.password.size() >= 6 && request.resource.data.password.size() <= 128
+        && request.resource.data.createdAt is string
+        && getAfter(/databases/$(database)/documents/classes/$(request.resource.data.classId)).data.accessId == request.resource.data.accessId
+        && (getAfter(/databases/$(database)/documents/classes/$(request.resource.data.classId)).data.loginKeyId == keyId
+          || getAfter(/databases/$(database)/documents/classes/$(request.resource.data.classId)).data.get('pendingLoginKeyId', null) == keyId)
+        && (superAdmin() || (
+          getAfter(/databases/$(database)/documents/classes/$(request.resource.data.classId)).data.teacherEmail == request.auth.token.email.lower()
+          && request.resource.data.classId in classIdsFor(getAfter(/databases/$(database)/documents/teachers/$(request.auth.token.email.lower())).data)));
+      allow update, delete: if false;
+    }
+
+    // Teachers keep rewards only. Their games are never added to student results.
+    match /teacherRewards/{email} {
+      allow get: if teacher() && email == request.auth.token.email.lower();
+      allow create, update: if teacher() && email == request.auth.token.email.lower()
+        && request.resource.data.keys().hasOnly(['ownerUid', 'medals'])
+        && request.resource.data.ownerUid == request.auth.uid
+        && request.resource.data.medals is list && request.resource.data.medals.size() <= 12
+        && request.resource.data.medals.toSet().size() == request.resource.data.medals.size()
+        && request.resource.data.medals.hasOnly([1,2,3,4,5,6,7,8,9,10,11,12])
+        && (!exists(/databases/$(database)/documents/teacherRewards/$(email)) || request.resource.data.medals.hasAll(resource.data.medals));
+      allow delete: if superAdmin()
+        && get(/databases/$(database)/documents/teachers/$(email)).data.enabled == false
+        && get(/databases/$(database)/documents/teachers/$(email)).data.get('deleting', false) == true;
     }
 
     match /teachers/{email} {
@@ -175,6 +268,7 @@ service cloud.firestore {
       allow create: if superAdmin() && email != request.auth.token.email.lower()
         && validTeacher(request.resource.data, email)
         && request.resource.data.role == 'teacher' && request.resource.data.classId == null
+        && request.resource.data.get('classIds', []) == []
         && request.resource.data.enabled == true
         && request.resource.data.get('deleting', false) == false
         && request.resource.data.invitedByUid == request.auth.uid
@@ -184,20 +278,15 @@ service cloud.firestore {
         superAdmin() && email != request.auth.token.email.lower()
         && validTeacher(request.resource.data, email)
         && (!resource.data.get('deleting', false) || request.resource.data.get('deleting', false))
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['enabled', 'updatedAt', 'updatedByUid', 'deleting', 'classId'])
-        && (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['classId'])
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['enabled', 'updatedAt', 'updatedByUid', 'deleting', 'classId', 'classIds'])
+        && (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['classId', 'classIds'])
           || request.resource.data.updatedByUid == request.auth.uid)
       ) || (
         teacher() && email == request.auth.token.email.lower()
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['classId'])
-        && (
-          superAdmin() || (resource.data.get('classId', null) == null
-            && request.resource.data.classId is string
-            && !exists(/databases/$(database)/documents/classes/$(request.resource.data.classId)))
-        )
-        && (request.resource.data.classId == null || (
-          getAfter(/databases/$(database)/documents/classes/$(request.resource.data.classId)).data.teacherEmail == email
-          && getAfter(/databases/$(database)/documents/classes/$(request.resource.data.classId)).data.get('deleting', false) == false))
+        && validTeacher(request.resource.data, email)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['classId', 'classIds'])
+        && request.resource.data.classId == null
+        && (superAdmin() || addsOwnClass())
       );
       allow delete: if superAdmin() && email != request.auth.token.email.lower()
         && resource.data.enabled == false && resource.data.get('deleting', false) == true;
@@ -209,13 +298,14 @@ service cloud.firestore {
       allow list: if superAdmin();
       allow create: if teacher() && validClass(request.resource.data, classId)
         && request.resource.data.get('deleting', false) == false
+        && request.resource.data.passwordUpdating == false && request.resource.data.pendingLoginKeyId == null
+        && classKeyMatches(request.resource.data, request.resource.data.loginKeyId, classId)
         && classAssignmentAfter(request.resource.data.get('teacherEmail', null), classId)
-        && (superAdmin() || (teacherRecord().get('classId', null) == null
-          && request.resource.data.teacherEmail == request.auth.token.email.lower()));
-      allow update: if superAdmin() && validClass(request.resource.data, classId)
-        && (!resource.data.get('deleting', false) || request.resource.data.get('deleting', false))
+        && (superAdmin() || request.resource.data.teacherEmail == request.auth.token.email.lower());
+      allow update: if validClass(request.resource.data, classId) && (changesClassPassword(classId) || (
+        superAdmin() && (!resource.data.get('deleting', false) || request.resource.data.get('deleting', false))
         && (request.resource.data.get('teacherEmail', null) == resource.data.get('teacherEmail', null)
-          || classAssignmentAfter(request.resource.data.get('teacherEmail', null), classId));
+          || classAssignmentAfter(request.resource.data.get('teacherEmail', null), classId))));
       allow delete: if superAdmin() && resource.data.get('deleting', false) == true;
     }
 
@@ -244,7 +334,8 @@ service cloud.firestore {
         && resource.data.email == request.auth.token.email.lower());
       allow list: if teacher() && managesProfile(resource.data);
       allow create: if teacher() && !exists(/databases/$(database)/documents/teachers/$(request.resource.data.email)) && validProfile(request.resource.data)
-        && availableClass(request.resource.data.className)
+        && request.resource.data.className != '' && availableClass(request.resource.data.className)
+        && profileLoginMatchesClass(request.resource.data)
         && (superAdmin() || (ownClass(request.resource.data.className) && request.resource.data.classNames == [request.resource.data.className]))
         && request.resource.data.get('active', true) == true
         && request.resource.data.get('deleting', false) == false
@@ -254,18 +345,18 @@ service cloud.firestore {
         && request.resource.data.summary.totalResponseMs == 0
         && request.resource.data.summary.bestScore == 0
         && request.resource.data.summary.lastPlayed == null
-        && (request.resource.data.ownerUid == null || (request.resource.data.ownerUid is string && request.resource.data.get('passwordLoginReady', false) == true))
+        && request.resource.data.ownerUid is string && request.resource.data.get('passwordLoginReady', false) == true
         && getAfter(/databases/$(database)/documents/enrolments/$(request.resource.data.email)).data.studentId == studentId;
       allow update: if validProfile(request.resource.data)
         && (!resource.data.get('deleting', false) || request.resource.data.get('deleting', false))
         && request.resource.data.createdAt == resource.data.createdAt
         && request.resource.data.email == resource.data.email
         && (
-          (teacher() && (superAdmin() || changesOwnStudent(resource.data, request.resource.data))
+          (teacher() && profileLoginMatchesClass(request.resource.data) && (superAdmin() || changesOwnStudent(resource.data, request.resource.data))
             && (request.resource.data.ownerUid == resource.data.ownerUid
               || (resource.data.ownerUid == null && request.resource.data.ownerUid is string && request.resource.data.get('passwordLoginReady', false) == true))
             && (request.resource.data.className == resource.data.className || availableClass(request.resource.data.className))
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['nickname', 'className', 'classNames', 'medals', 'summary', 'active', 'deleting', 'ownerUid', 'passwordLoginReady']))
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['nickname', 'className', 'classNames', 'medals', 'summary', 'active', 'deleting', 'ownerUid', 'passwordLoginReady', 'loginKeyId', 'loginValidAfter']))
           || (signedIn() && enrolled(studentId) && resource.data.email == request.auth.token.email.lower()
             && request.auth.token.firebase.sign_in_provider == 'google.com'
             && resource.data.ownerUid == null && request.resource.data.ownerUid == request.auth.uid

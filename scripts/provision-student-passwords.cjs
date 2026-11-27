@@ -1,138 +1,79 @@
-// Run only in an administrator's terminal, never in the browser app.
-// Requires firebase-admin and an authorised Google Cloud Shell session.
+// Administrator-only repair using each student's existing class password.
+// Requires firebase-admin in an authorised administrator terminal. Never prints credentials.
 const { initializeApp, applicationDefault } = require('firebase-admin/app');
 const { getAuth } = require('firebase-admin/auth');
 const { getFirestore } = require('firebase-admin/firestore');
-const readline = require('node:readline');
-const { Writable } = require('node:stream');
-
+const readline = require('node:readline/promises');
 const projectId = process.argv.find(arg => arg.startsWith('--project='))?.slice(10);
 const apply = process.argv.includes('--apply');
 const missingOnly = process.argv.includes('--missing-only');
-const configureSharedPassword = process.argv.includes('--configure-shared-password');
 const emailArgument = process.argv.find(arg => arg.startsWith('--email='));
 const targetEmail = emailArgument?.slice(8).trim().toLowerCase();
-if (emailArgument !== undefined && (!/^[^\s@/]+@[^\s@/]+\.[^\s@/]+$/.test(targetEmail) || targetEmail.length > 254)) throw new Error('Supply a valid --email value. Nothing changed.');
-if (process.argv.slice(2).some(arg => !['--apply', '--missing-only', '--configure-shared-password'].includes(arg) && !arg.startsWith('--project=') && !arg.startsWith('--email='))) throw new Error('Unknown argument. Use --project, optional --email, --missing-only, --configure-shared-password and --apply. Nothing changed.');
-if (!projectId) throw new Error('Supply --project=YOUR_FIREBASE_PROJECT_ID. Add --apply to provision passwords.');
-if (process.env.FIREBASE_AUTH_EMULATOR_HOST || process.env.FIRESTORE_EMULATOR_HOST) throw new Error('Remove emulator environment settings before provisioning real accounts.');
-
+if (!projectId) throw new Error('Supply --project=YOUR_FIREBASE_PROJECT_ID. Preview is the default.');
+if (emailArgument !== undefined && (!/^[^\s@/]+@[^\s@/]+\.[^\s@/]+$/.test(targetEmail) || targetEmail.length > 254)) throw new Error('Supply a valid --email value.');
+if (process.argv.slice(2).some(arg => !['--apply', '--missing-only'].includes(arg) && !arg.startsWith('--project=') && !arg.startsWith('--email='))) throw new Error('Use --project, optional --email, --missing-only and --apply. Global password setup has been removed.');
+if (process.env.FIREBASE_AUTH_EMULATOR_HOST || process.env.FIRESTORE_EMULATOR_HOST) throw new Error('Remove emulator settings before provisioning real accounts.');
 initializeApp({ projectId, credential: applicationDefault() });
-const auth = getAuth();
-const db = getFirestore();
+const auth = getAuth(), db = getFirestore();
 const normalise = value => String(value || '').trim().toLowerCase();
-const problem = code => Object.assign(new Error('Student account setup needs administrator review.'), { code });
-
-function prompt(label, hidden = false) {
-  if (!process.stdin.isTTY) throw new Error('Run interactively so the password is not placed in a command, file or log.');
-  let muted = false;
-  const output = new Writable({ write(chunk, encoding, callback) {
-    if (!muted) process.stdout.write(chunk, encoding);
-    callback();
-  } });
-  const terminal = readline.createInterface({ input: process.stdin, output, terminal: true });
-  return new Promise(resolve => {
-    terminal.question(label, answer => {
-      muted = false;
-      terminal.close();
-      if (hidden) process.stdout.write('\n');
-      resolve(answer);
-    });
-    muted = hidden;
-  });
-}
-
 async function main() {
-  const [profiles, approvals] = await Promise.all([
-    (targetEmail ? db.collection('students').where('email', '==', targetEmail) : db.collection('students')).get(), db.collection('teachers').get(),
+  const [profiles, approvals, classes] = await Promise.all([
+    (targetEmail ? db.collection('students').where('email', '==', targetEmail) : db.collection('students')).get(), db.collection('teachers').get(), db.collection('classes').get(),
   ]);
   if (targetEmail && profiles.size > 1) throw new Error('Multiple profiles use this email. Resolve the conflict before provisioning.');
-  // Exclude every teacher approval, including disabled approvals.
-  const teacherEmails = new Set(approvals.docs.map(doc => normalise(doc.id)));
-  const candidates = [];
-  const counts = { inactive: 0, teachers: 0, conflicts: 0, existing: 0, new: 0, provisioned: 0, failed: 0, ready: 0 };
+  const teacherEmails = new Set(approvals.docs.map(document => normalise(document.id)));
+  const classRecords = new Map(classes.docs.map(document => [document.id, document.data()]));
+  const keys = new Map(), candidates = [];
+  const counts = { inactive: 0, teachers: 0, unassigned: 0, conflicts: 0, ready: 0, provisioned: 0, failed: 0 };
   for (const document of profiles.docs) {
-    const profile = document.data();
-    const email = normalise(profile.email);
-    if (profile.active === false || profile.deleting) { counts.inactive++; continue; }
+    const profile = document.data(), email = normalise(profile.email);
     if (teacherEmails.has(email)) { counts.teachers++; continue; }
+    if (profile.active === false || profile.deleting) { counts.inactive++; continue; }
+    if (!profile.className) { counts.unassigned++; continue; }
+    const classRecord = classRecords.get(profile.className);
+    if (!classRecord?.loginKeyId || classRecord.deleting || classRecord.passwordUpdating) { counts.conflicts++; continue; }
+    if (!keys.has(classRecord.loginKeyId)) keys.set(classRecord.loginKeyId, (await db.doc(`classPasswords/${classRecord.loginKeyId}`).get()).data());
+    const key = keys.get(classRecord.loginKeyId);
+    if (key?.classId !== profile.className || key?.accessId !== classRecord.accessId || typeof key?.password !== 'string' || key.password.length < 6) { counts.conflicts++; continue; }
     const enrolment = await db.collection('enrolments').doc(email).get();
     if (!enrolment.exists || !enrolment.data().active || enrolment.data().studentId !== document.id) { counts.conflicts++; continue; }
     let user;
-    try { user = await auth.getUserByEmail(email); }
-    catch (error) { if (error.code !== 'auth/user-not-found') throw error; }
+    try { user = await auth.getUserByEmail(email); } catch (error) { if (error.code !== 'auth/user-not-found') throw error; }
     if (user?.disabled || (profile.ownerUid && profile.ownerUid !== user?.uid)) { counts.conflicts++; continue; }
-    if (missingOnly && user && user.providerData.some(provider => provider.providerId === 'password') && profile.ownerUid === user.uid && (profile.passwordLoginReady === true || user.customClaims?.studentPasswordLogin === true)) { counts.ready++; continue; }
-    candidates.push({ reference: document.ref, email, user });
-    counts[user ? 'existing' : 'new']++;
+    if (missingOnly && user && profile.ownerUid === user.uid && profile.loginKeyId === classRecord.loginKeyId
+      && user.providerData.some(provider => provider.providerId === 'password')
+      && (profile.passwordLoginReady || user.customClaims?.studentPasswordLogin)) { counts.ready++; continue; }
+    candidates.push({ reference: document.ref, email, user, classId: profile.className, keyId: classRecord.loginKeyId, key });
   }
-  console.log(`Project: ${projectId}`);
-  console.log(targetEmail ? 'Scope: one requested student.' : 'Scope: all eligible students.');
-  console.log(`Eligible students: ${candidates.length} (${counts.existing} existing Auth accounts, ${counts.new} new Auth accounts).`);
-  console.log(`Already ready: ${counts.ready}.`);
-  if (configureSharedPassword) console.log('After confirmation, the shared password will be saved in private teacher-only Firebase configuration for automatic student setup.');
-  console.log(`Skipped: ${counts.inactive} inactive/deleting, ${counts.teachers} teacher accounts, ${counts.conflicts} account/enrolment conflicts.`);
-  if (!apply || (!candidates.length && !configureSharedPassword)) {
-    console.log(apply ? 'No eligible accounts to change.' : 'Preview only. No records changed. Run with --apply to continue.');
-    return;
-  }
-  console.log('This sets the same app password on the selected eligible student accounts. Google account passwords are unchanged.');
-  console.log('Existing Auth identities, class memberships, game records and medals are preserved.');
-  let password = await prompt('Student app password (hidden): ', true);
-  let confirmation = await prompt('Enter it again (hidden): ', true);
-  if (password.length < 6 || password !== confirmation) throw new Error('Passwords must match and contain at least six characters. Nothing changed.');
-  confirmation = '';
-  if (await prompt(`Type SET to provision ${candidates.length} student accounts: `) !== 'SET') {
-    password = '';
-    console.log('Cancelled. Nothing changed.');
-    return;
-  }
-  if (configureSharedPassword) await db.collection('settings').doc('studentLogin').set({ password });
+  console.log(`Eligible accounts: ${candidates.length}. Already ready: ${counts.ready}. Unassigned (cannot sign in): ${counts.unassigned}.`);
+  console.log(`Skipped: ${counts.inactive} inactive, ${counts.teachers} teachers, ${counts.conflicts} setup conflicts.`);
+  if (!apply || !candidates.length) { console.log('Preview complete. No records changed.'); return; }
+  console.log('Each selected account will use its own class password. Existing UIDs, progress and Google passwords are preserved.');
+  const input = readline.createInterface({ input: process.stdin, output: process.stdout });
+  let confirmed;
+  try { confirmed = await input.question('Type REPAIR to update these student logins: '); } finally { input.close(); }
+  if (confirmed !== 'REPAIR') { console.log('Cancelled. Nothing changed.'); return; }
   for (const [index, candidate] of candidates.entries()) {
     try {
+      const currentClass = await db.doc(`classes/${candidate.classId}`).get();
+      if (!currentClass.exists || currentClass.data().loginKeyId !== candidate.keyId || currentClass.data().passwordUpdating) throw new Error('Class changed.');
       let user = candidate.user;
-      if (!user) {
-        try { user = await auth.createUser({ email: candidate.email, password }); }
-        catch (error) {
-          if (error.code !== 'auth/email-already-exists') throw error;
-          user = await auth.getUserByEmail(candidate.email);
-        }
-      }
-      if (user.disabled || normalise(user.email) !== candidate.email) throw problem('setup/auth-conflict');
-      // Recheck live records and bind only an unclaimed profile. Never replace an existing UID.
+      if (!user) user = await auth.createUser({ email: candidate.email, password: candidate.key.password });
       await db.runTransaction(async transaction => {
         const [profile, enrolment, teacher] = await Promise.all([
-          transaction.get(candidate.reference),
-          transaction.get(db.collection('enrolments').doc(candidate.email)),
-          transaction.get(db.collection('teachers').doc(candidate.email)),
+          transaction.get(candidate.reference), transaction.get(db.doc(`enrolments/${candidate.email}`)), transaction.get(db.doc(`teachers/${candidate.email}`)),
         ]);
-        if (teacher.exists) throw problem('setup/teacher-account');
-        if (!profile.exists || normalise(profile.data().email) !== candidate.email
-          || profile.data().active === false || profile.data().deleting
+        if (teacher.exists || !profile.exists || profile.data().className !== candidate.classId || profile.data().active === false || profile.data().deleting
           || !enrolment.exists || !enrolment.data().active || enrolment.data().studentId !== candidate.reference.id
-          || (profile.data().ownerUid && profile.data().ownerUid !== user.uid)) throw problem('setup/profile-conflict');
-        if (!profile.data().ownerUid || !profile.data().passwordLoginReady) transaction.update(candidate.reference, { ownerUid: user.uid, passwordLoginReady: true });
+          || (profile.data().ownerUid && profile.data().ownerUid !== user.uid)) throw new Error('Profile changed.');
       });
-      await auth.updateUser(user.uid, { password });
-      const current = await auth.getUser(user.uid);
-      await auth.setCustomUserClaims(user.uid, { ...current.customClaims, studentPasswordLogin: true });
+      await auth.updateUser(user.uid, { password: candidate.key.password });
+      await candidate.reference.update({ ownerUid: user.uid, passwordLoginReady: true, loginKeyId: candidate.keyId, loginValidAfter: Math.ceil(Date.now() / 1000) });
       counts.provisioned++;
-      console.log(`Student ${index + 1}/${candidates.length}: provisioned.`);
-    } catch (error) {
-      counts.failed++;
-      // Do not print names, emails, passwords, tokens or SDK request details.
-      const code = /^[a-z-]+\/[a-z-]+$/.test(error.code || '') ? error.code : 'setup/failed';
-      console.log(`Student ${index + 1}/${candidates.length}: ${code}. Rerun after reviewing this account in Firebase.`);
-    }
+      console.log(`Student ${index + 1}/${candidates.length}: repaired.`);
+    } catch { counts.failed++; console.log(`Student ${index + 1}/${candidates.length}: administrator review required.`); }
   }
-  password = '';
-  console.log(`Finished: ${counts.provisioned} provisioned, ${counts.failed} failed. No game records or medals changed.`);
+  console.log(`Finished: ${counts.provisioned} repaired, ${counts.failed} failed. No game records or medals changed.`);
   if (counts.failed || counts.conflicts) process.exitCode = 1;
 }
-
-main().catch(error => {
-  // Firebase errors can include private request details: print only a bounded error code.
-  const code = /^[a-z-]+\/[a-z-]+$/.test(error.code || '') ? error.code : 'setup/failed';
-  console.error(`Setup stopped (${code}). Check the project, administrator access and password requirements, then rerun.`);
-  process.exitCode = 1;
-});
+main().catch(error => { console.error(error.code || 'setup/failed'); process.exitCode = 1; });
