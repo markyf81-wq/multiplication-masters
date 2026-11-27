@@ -275,7 +275,7 @@ async function renderTeacher(renderId) {
 function teacherInviteUrl(email) {
   const link = new URL("#teacher", publicAppUrl).href;
   const subject = "You're invited to Multiplication Masters";
-  const body = `Hi,\n\nYou've been added as a teacher in Multiplication Masters.\n\nOpen ${link}\n\nSign in with Google using ${email}. Create your class, then add students and view their results. Only a super admin can move an existing student from another class.\n\nThanks!`;
+  const body = `Hi,\n\nYou've been added as a teacher in Multiplication Masters.\n\nOpen ${link}\n\nSign in with Google using ${email}. Create your class, then add students and view their results. Use Edit student to move students between your assigned classes. A super admin handles transfers from another teacher.\n\nThanks!`;
   return `mailto:${encodeURIComponent(email)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
 }
 
@@ -331,7 +331,7 @@ function enhanceTeacherSetup() {
   const label = document.createElement("label");
   label.innerHTML = 'Email<input name="email" type="email" required maxlength="254" placeholder="student@school.example" autocomplete="off">';
   form.querySelector(".field-pair").after(label);
-  form.querySelector("p").textContent = "Adding a student also sets up their class-password login. Only a super admin can move a student from another class.";
+  form.querySelector("p").textContent = "Adding a student also sets up their class-password login. Use Edit student to move students between your classes.";
   if (!state.teacherClasses.length) {
     const notice = document.createElement("p");
     notice.className = "notice";
@@ -364,7 +364,7 @@ function showStudentImportPreview() {
     ${preview.errors ? `<p class="notice" role="alert">Fix ${preview.errors} row${preview.errors === 1 ? "" : "s"} before importing.</p>` : ""}
     ${preview.duplicates ? `<p class="small muted">${preview.duplicates} repeated email${preview.duplicates === 1 ? " is" : "s are"} skipped. The first row for each email is used.</p>` : ""}
     ${!preview.rows.length ? '<p class="notice">Paste at least one student row below the optional header.</p>' : `<div class="scroll-table student-import-roster"><table><thead><tr><th>Row</th><th>Student name</th><th>Google email</th><th>Status</th></tr></thead><tbody>${preview.rows.map(row => `<tr class="${row.errors.length ? "import-row-error" : ""}"><td>${row.line}</td><td>${esc(row.nickname)}</td><td>${esc(row.email)}</td><td>${row.errors.length ? esc(row.errors.join(" ")) : row.duplicate ? "Duplicate · skipped" : "Ready"}</td></tr>`).join("")}</tbody></table></div>`}
-    <p class="small muted">${data.isSuperAdmin() ? "Existing accounts keep their name, results and medals and move into the selected class." : "Existing students in your class keep their records. Students outside your class cannot be imported; ask a super admin to move them."}</p>
+    <p class="small muted">${data.isSuperAdmin() ? "Existing accounts keep their name, results and medals and move into the selected class." : "Existing students in the selected class keep their records. Use Edit student for moves between your classes; ask a super admin for transfers from another teacher."}</p>
     <div class="dialog-actions"><button class="button secondary" type="button" data-action="edit-student-import">Edit rows or class</button><button class="button" type="button" data-action="confirm-student-import" ${!count || preview.errors ? "disabled" : ""}>Import ${count} student${count === 1 ? "" : "s"}</button></div>`;
   document.querySelector("#student-import-title").focus();
 }

@@ -80,9 +80,14 @@ service cloud.firestore {
     }
 
     function changesOwnStudent(before, after) {
-      return ownClass(before.className)
+      // The update branch has already verified the teacher's approval.
+      let email = request.auth.token.email.lower();
+      let classes = classIdsFor(teacherRecord());
+      return before.className in classes && after.className in classes
+        && get(/databases/$(database)/documents/classes/$(before.className)).data.teacherEmail == email
+        && get(/databases/$(database)/documents/classes/$(after.className)).data.teacherEmail == email
         && before.classNames == [before.className]
-        && after.className == before.className && after.classNames == before.classNames;
+        && after.classNames == [after.className];
     }
 
     function classAssignmentAfter(email, classId) {
@@ -352,7 +357,7 @@ service cloud.firestore {
         && request.resource.data.createdAt == resource.data.createdAt
         && request.resource.data.email == resource.data.email
         && (
-          (teacher() && profileLoginMatchesClass(request.resource.data) && (superAdmin() || changesOwnStudent(resource.data, request.resource.data))
+          (teacher() && profileLoginMatchesClass(request.resource.data) && (teacherRecord().get('role', 'teacher') == 'superadmin' || changesOwnStudent(resource.data, request.resource.data))
             && (request.resource.data.ownerUid == resource.data.ownerUid
               || (resource.data.ownerUid == null && request.resource.data.ownerUid is string && request.resource.data.get('passwordLoginReady', false) == true))
             && (request.resource.data.className == resource.data.className || availableClass(request.resource.data.className))

@@ -311,7 +311,7 @@ export async function enrolStudent(nickname, className, address) {
     if (!profile || profile.deleting) throw new Error("This student record needs administrator review before it can be added.");
     requireManagedStudent(profile);
     beforeProfile = profile;
-    if (teacherApproval?.role !== "superadmin" && profile.className !== className) throw new Error("This student already belongs to another class. Only a super admin can move them.");
+    if (teacherApproval?.role !== "superadmin" && profile.className !== className) throw new Error("This student already belongs to another class. Use Edit student to move them between your assigned classes, or ask a super admin for a transfer.");
   }
   const loginUid = await updateLogin(email, classLogin.key, beforeProfile, true);
   if (auth.currentUser?.uid !== actorUid) throw new Error("The teacher account changed. Sign in again before adding students.");
@@ -330,9 +330,9 @@ export async function enrolStudent(nickname, className, address) {
     if (currentClass.data().passwordUpdating || currentClass.data().loginKeyId !== classLogin.key.id) throw new Error("The class password changed during setup. Try adding the student again.");
     if (existing.exists()) {
       if (teacherApproval?.role !== "superadmin") requireManagedStudent(existing.data());
-      // Only super admins may move an existing student; never duplicate progress.
+      // Imports retain membership. Use Edit student for moves between assigned classes.
       const before = existing.data();
-      if (teacherApproval?.role !== "superadmin" && before.className !== className) throw new Error("This student already belongs to another class. Only a super admin can move them.");
+      if (teacherApproval?.role !== "superadmin" && before.className !== className) throw new Error("This student already belongs to another class. Use Edit student to move them between your assigned classes, or ask a super admin for a transfer.");
       if (before.deleting) throw new Error("This student’s records are being deleted. Finish the deletion before adding them again.");
       if (before.ownerUid && before.ownerUid !== loginUid) throw new Error("This student is linked to a different login. Ask the project administrator to repair it.");
       const active = before.active !== false && enrolment.data().active !== false;
@@ -470,7 +470,7 @@ export async function editStudent(id, nickname, className) {
   const original = await getStudent(id);
   if (!original || original.deleting) throw new Error("This student is unavailable or being deleted.");
   requireManagedStudent(original);
-  if (teacherApproval?.role !== "superadmin" && className !== original.className) throw new Error("Only a super admin can move students between classes.");
+  requireOwnClass(className);
   const moving = className !== original.className;
   let destination = null, loginUid = original.ownerUid;
   if (moving && className) {
@@ -487,7 +487,6 @@ export async function editStudent(id, nickname, className) {
     if (!profile.exists() || profile.data().deleting) throw new Error("This student is unavailable or being deleted.");
     const before = profile.data();
     requireManagedStudent(before);
-    if (teacherApproval?.role !== "superadmin" && className !== before.className) throw new Error("Only a super admin can move students between classes.");
     requireOwnClass(className);
     if (className && className !== before.className) await requireClassInTransaction(transaction, className);
     if (before.className !== original.className || before.loginKeyId !== original.loginKeyId) throw new Error("This student's class changed. Refresh before trying again.");
