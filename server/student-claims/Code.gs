@@ -22,12 +22,24 @@ function claimConfiguration_() {
 function claimRequest_(url, method, body, missingOkay) {
   const response = UrlFetchApp.fetch(url, {
     method: method || 'get', contentType: 'application/json',
-    headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() },
+    // Charge API quota to the configured Firebase project, where Auth is enabled,
+    // rather than the separate default Apps Script project.
+    headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken(), 'x-goog-user-project': claimConfiguration_().project },
     muteHttpExceptions: true, ...(body === undefined ? {} : { payload: JSON.stringify(body) }),
   });
   const status = response.getResponseCode();
   if (missingOkay && status === 404) return null;
-  if (status < 200 || status >= 300) throw new Error('The account service could not complete this move. Retry to finish.');
+  if (status < 200 || status >= 300) {
+    let details = {};
+    try { details = JSON.parse(response.getContentText()).error || {}; } catch (_) {}
+    const reason = (details.details || []).find(item => item.reason)?.reason || '';
+    // Log service/error codes only, never request paths, payloads or Google error
+    // messages: those can contain account identifiers or private configuration.
+    console.error(JSON.stringify({ event: 'student_claim_api_error', service: url.split('/')[2], httpStatus: status, status: details.status || '', reason: reason }));
+    const error = new Error('The account service could not complete this move. Retry to finish.');
+    if (status === 403) error.publicMessage = 'The student move service needs administrator attention. Your student records have been kept.';
+    throw error;
+  }
   return response.getContentText() ? JSON.parse(response.getContentText()) : {};
 }
 
