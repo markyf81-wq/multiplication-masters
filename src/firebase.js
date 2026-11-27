@@ -1,8 +1,10 @@
 import { firebaseConfig } from "../config.js";
 import { gameStats, GAME_PAGE_SIZE } from "./game.js";
 
-let auth, db, authApi, dataApi;
+let auth, db, authApi, dataApi, firebaseAppApi;
+let provisioningAuth = null, provisioningPassword = null;
 let approvedTeacherUid = null;
+let teacherApproval = null;
 let studentSessionUid = null;
 let sessionProvider = null;
 const gameCursors = new WeakMap();
@@ -13,6 +15,7 @@ export async function connect() {
     import("https://www.gstatic.com/firebasejs/13.1.0/firebase-auth.js"),
     import("https://www.gstatic.com/firebasejs/13.1.0/firebase-firestore.js"),
   ]);
+  firebaseAppApi = appApi;
   authApi = authentication;
   dataApi = database;
   const app = appApi.getApps().length ? appApi.getApp() : appApi.initializeApp(firebaseConfig);
@@ -27,11 +30,13 @@ async function readSession(user) {
   studentSessionUid = null;
   sessionProvider = null;
   approvedTeacherUid = null;
+  teacherApproval = null;
+  provisioningPassword = null;
   if (!user) return;
   const token = await authApi.getIdTokenResult(user);
   sessionProvider = token.signInProvider;
   if ((sessionProvider === "google.com" && user.emailVerified)
-    || (sessionProvider === "password" && token.claims.studentPasswordLogin === true)) studentSessionUid = user.uid;
+    || sessionProvider === "password") studentSessionUid = user.uid;
 }
 
 export async function login() {
@@ -48,7 +53,7 @@ export async function loginPassword(address, password) {
   return user;
 }
 
-export async function logout() { approvedTeacherUid = null; studentSessionUid = null; sessionProvider = null; await authApi.signOut(auth); }
+export async function logout() { provisioningPassword = null; teacherApproval = null; approvedTeacherUid = null; studentSessionUid = null; sessionProvider = null; await authApi.signOut(auth); }
 
 export function signedInAs(uid) { return !!uid && auth?.currentUser?.uid === uid && studentSessionUid === uid; }
 
@@ -59,14 +64,35 @@ function normaliseEmail(address) {
 }
 
 export async function isTeacher(user) {
-  if (sessionProvider !== "google.com" || !user.email || !user.emailVerified) { approvedTeacherUid = null; return false; }
+  if (sessionProvider !== "google.com" || !user.email || !user.emailVerified) { approvedTeacherUid = null; teacherApproval = null; return false; }
   const approval = await dataApi.getDocFromServer(dataApi.doc(db, "teachers", normaliseEmail(user.email)));
-  const approved = approval.exists() && approval.data().enabled === true;
+  const approved = approval.exists() && approval.data().enabled === true && !approval.data().deleting;
+  teacherApproval = approved ? approval.data() : null;
   approvedTeacherUid = approved ? user.uid : null;
   return approved;
 }
 
+export function teacherAccess() { return teacherApproval ? { role: teacherApproval.role || "teacher", classId: teacherApproval.classId || null } : null; }
+
+function requireSuperAdmin() {
+  requireApprovedTeacher();
+  if (teacherApproval?.role !== "superadmin") throw new Error("Only a super admin can manage other classes and teachers.");
+}
+
+function requireOwnClass(className) {
+  requireApprovedTeacher();
+  if (teacherApproval?.role === "superadmin") return;
+  if (!teacherApproval?.classId) throw new Error("Create and name your class before adding students.");
+  if (teacherApproval.classId !== className) throw new Error("You can only manage your own class. Ask a super admin to move this student.");
+}
+
+function requireManagedStudent(profile) {
+  requireOwnClass(profile.className);
+  if (teacherApproval?.role !== "superadmin" && (profile.classNames?.length !== 1 || profile.classNames[0] !== teacherApproval.classId)) throw new Error("A super admin must manage students with other class memberships.");
+}
+
 export async function listTeachers(after = null) {
+  requireSuperAdmin();
   const constraints = [dataApi.orderBy("email")];
   if (after) constraints.push(dataApi.startAfter(after));
   constraints.push(dataApi.limit(100));
@@ -78,7 +104,7 @@ export async function listTeachers(after = null) {
 }
 
 export async function setTeacherAccess(address, enabled) {
-  if (!auth.currentUser || approvedTeacherUid !== auth.currentUser.uid) throw new Error("An approved teacher must sign in to manage teacher access.");
+  requireSuperAdmin();
   const email = normaliseEmail(address);
   if (email === auth.currentUser.email?.toLowerCase()) throw new Error("You can’t change your own teacher access. Ask another teacher if you need help.");
   const reference = dataApi.doc(db, "teachers", email);
@@ -90,7 +116,7 @@ export async function setTeacherAccess(address, enabled) {
     if (existing.exists() && existing.data().enabled === enabled) return;
     if (existing.exists()) transaction.update(reference, { enabled, updatedAt: now, updatedByUid: auth.currentUser.uid });
     else transaction.set(reference, {
-      email, enabled: true, createdAt: now, invitedByUid: auth.currentUser.uid,
+      email, enabled: true, role: "teacher", classId: null, createdAt: now, invitedByUid: auth.currentUser.uid,
       updatedAt: now, updatedByUid: auth.currentUser.uid,
     });
   });
@@ -121,6 +147,7 @@ export async function setStudentEnabled(studentId, enabled) {
     const profile = await transaction.get(reference);
     if (!profile.exists()) throw new Error("This student has already been deleted. Refresh the roster.");
     if (profile.data().deleting) throw new Error("Deletion has started for this student. Finish deleting their records.");
+    requireManagedStudent(profile.data());
     const enrolmentRef = dataApi.doc(db, "enrolments", profile.data().email);
     const enrolment = await transaction.get(enrolmentRef);
     if (!enrolment.exists() || enrolment.data().studentId !== studentId) throw new Error("This student’s enrolment needs the project administrator’s help.");
@@ -139,6 +166,7 @@ export async function deleteStudent(studentId, onProgress = () => {}) {
   const exists = await dataApi.runTransaction(db, async transaction => {
     const profile = await transaction.get(reference);
     if (!profile.exists()) return false;
+    requireManagedStudent(profile.data());
     const enrolmentRef = dataApi.doc(db, "enrolments", profile.data().email);
     const enrolment = await transaction.get(enrolmentRef);
     if (enrolment.exists() && enrolment.data().studentId !== studentId) throw new Error("This student’s enrolment needs the project administrator’s help.");
@@ -164,6 +192,7 @@ export async function deleteStudent(studentId, onProgress = () => {}) {
     const profile = await transaction.get(reference);
     if (!profile.exists()) return;
     if (!profile.data().deleting || profile.data().active !== false) throw new Error("Deletion could not be confirmed. Please retry.");
+    requireManagedStudent(profile.data());
     const enrolmentRef = dataApi.doc(db, "enrolments", profile.data().email);
     const enrolment = await transaction.get(enrolmentRef);
     if (enrolment.exists() && enrolment.data().studentId !== studentId) throw new Error("This student’s enrolment needs the project administrator’s help.");
@@ -172,34 +201,85 @@ export async function deleteStudent(studentId, onProgress = () => {}) {
   });
 }
 
+async function studentLoginAccount(email) {
+  requireApprovedTeacher();
+  if (!provisioningPassword) {
+    const settings = await dataApi.getDocFromServer(dataApi.doc(db, "settings", "studentLogin"));
+    const password = settings.data()?.password;
+    if (typeof password !== "string" || password.length < 6) throw new Error("Student password setup is not ready. Ask the project administrator to configure the shared login password.");
+    provisioningPassword = password;
+  }
+  if (!provisioningAuth) {
+    const app = firebaseAppApi.initializeApp(firebaseConfig, "student-enrolment");
+    provisioningAuth = authApi.getAuth(app);
+    await authApi.setPersistence(provisioningAuth, authApi.inMemoryPersistence);
+  }
+  try {
+    let credentials;
+    try { credentials = await authApi.signInWithEmailAndPassword(provisioningAuth, email, provisioningPassword); }
+    catch (error) {
+      if (!["auth/invalid-credential", "auth/user-not-found", "auth/wrong-password"].includes(error.code)) throw error;
+      try { credentials = await authApi.createUserWithEmailAndPassword(provisioningAuth, email, provisioningPassword); }
+      catch (creationError) {
+        if (creationError.code === "auth/email-already-in-use") throw new Error("This email already has a login with a different password or Google-only access. A project administrator must repair that login before this student can be added. No existing progress has been moved.");
+        throw creationError;
+      }
+    }
+    return credentials.user.uid;
+  } finally { await authApi.signOut(provisioningAuth); }
+}
+
 export async function enrolStudent(nickname, className, address) {
   requireApprovedTeacher();
   className = normaliseClassName(className);
+  requireOwnClass(className);
   const email = normaliseEmail(address);
+  if (email === auth.currentUser.email?.toLowerCase()) throw new Error("Use a student email. Your teacher account uses Google sign-in.");
   nickname = nickname.trim();
   if (!nickname || nickname.length > 32) throw new Error("Enter a student name up to 32 characters.");
   const enrolmentRef = dataApi.doc(db, "enrolments", email);
+  const actorUid = auth.currentUser.uid;
+  const preflight = await dataApi.getDocFromServer(enrolmentRef);
+  if (preflight.exists()) {
+    let profile;
+    try { profile = await getStudent(preflight.data().studentId); }
+    catch (error) {
+      if (error.code === "permission-denied") throw new Error("This student already exists outside your class. Only a super admin can move them into your class.");
+      throw error;
+    }
+    if (!profile || profile.deleting) throw new Error("This student record needs administrator review before it can be added.");
+    requireManagedStudent(profile);
+  }
+  const loginUid = await studentLoginAccount(email);
+  if (auth.currentUser?.uid !== actorUid) throw new Error("The teacher account changed. Sign in again before adding students.");
   const newId = crypto.randomUUID();
   return dataApi.runTransaction(db, async transaction => {
     const enrolment = await transaction.get(enrolmentRef);
     const studentId = enrolment.exists() ? enrolment.data().studentId : newId;
     const profileRef = dataApi.doc(db, "students", studentId);
-    const existing = await transaction.get(profileRef);
+    let existing;
+    try { existing = await transaction.get(profileRef); }
+    catch (error) {
+      if (enrolment.exists() && error.code === "permission-denied") throw new Error("This student already exists outside your class. Only a super admin can move them into your class.");
+      throw error;
+    }
     if (className) await requireClassInTransaction(transaction, className);
     if (existing.exists()) {
-      // Adding another class must keep the same student, nickname and progress.
+      if (teacherApproval?.role !== "superadmin") requireManagedStudent(existing.data());
+      // Only super admins may move an existing student; never duplicate progress.
       const before = existing.data();
       if (before.deleting) throw new Error("This student’s records are being deleted. Finish the deletion before adding them again.");
+      if (before.ownerUid && before.ownerUid !== loginUid) throw new Error("This student is linked to a different login. Ask the project administrator to repair it.");
       const active = before.active !== false && enrolment.data().active !== false;
-      const classNames = [...new Set([...(before.classNames || [before.className]), className].filter(Boolean))];
-      if (before.active !== active || classNames.length !== before.classNames?.length || classNames.some((name, index) => name !== before.classNames[index])) {
-        transaction.update(profileRef, { active, classNames, className: before.className || classNames[0] || "" });
+      const classNames = className ? [className] : [];
+      if (!before.passwordLoginReady || !before.ownerUid || before.active !== active || classNames.length !== before.classNames?.length || classNames.some((name, index) => name !== before.classNames[index])) {
+        transaction.update(profileRef, { active, classNames, className, ownerUid: loginUid, passwordLoginReady: true });
         transaction.set(enrolmentRef, { email, studentId, active });
       }
-      return { id: studentId, ...before, active, classNames, className: before.className || classNames[0] || "", cloud: true };
+      return { id: studentId, ...before, active, classNames, className, ownerUid: loginUid, passwordLoginReady: true, cloud: true };
     } else {
       const profile = {
-        nickname, className, classNames: className ? [className] : [], email, ownerUid: null, active: true,
+        nickname, className, classNames: className ? [className] : [], email, ownerUid: loginUid, passwordLoginReady: true, active: true,
         createdAt: new Date().toISOString(), medals: [], summary: emptySummary(),
       };
       transaction.set(profileRef, profile);
@@ -239,7 +319,10 @@ export async function updateStudent(id, changes) {
 }
 
 export async function listStudents(after = null) {
-  const constraints = [dataApi.orderBy("nickname")];
+  requireApprovedTeacher();
+  if (teacherApproval?.role !== "superadmin" && !teacherApproval?.classId) return { students: [], cursor: null, more: false };
+  const constraints = teacherApproval?.role === "superadmin" ? [dataApi.orderBy("nickname")]
+    : [dataApi.where("className", "==", teacherApproval.classId), dataApi.orderBy(dataApi.documentId())];
   if (after) constraints.push(dataApi.startAfter(after));
   constraints.push(dataApi.limit(100));
   const snapshot = await dataApi.getDocsFromServer(dataApi.query(dataApi.collection(db, "students"), ...constraints));
@@ -250,6 +333,12 @@ export async function listStudents(after = null) {
 }
 
 export async function listClasses() {
+  requireApprovedTeacher();
+  if (teacherApproval?.role !== "superadmin") {
+    if (!teacherApproval?.classId) return [];
+    const own = await dataApi.getDocFromServer(dataApi.doc(db, "classes", teacherApproval.classId));
+    return own.exists() ? [{ id: own.id, ...own.data() }] : [];
+  }
   const snapshot = await dataApi.getDocsFromServer(dataApi.query(dataApi.collection(db, "classes"), dataApi.orderBy("name")));
   return snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
 }
@@ -258,13 +347,30 @@ export async function createClass(name) {
   requireApprovedTeacher();
   const id = normaliseClassName(name);
   if (!id) throw new Error("Enter a class name.");
-  return dataApi.runTransaction(db, async transaction => {
+  const email = normaliseEmail(auth.currentUser.email);
+  const result = await dataApi.runTransaction(db, async transaction => {
+    const approvalRef = dataApi.doc(db, "teachers", email);
+    const approval = await transaction.get(approvalRef);
+    if (!approval.exists() || !approval.data().enabled || approval.data().deleting) throw new Error("Your teacher access is unavailable.");
+    const admin = approval.data().role === "superadmin";
+    if (!admin && approval.data().classId) throw new Error("You already have a class. Ask a super admin to change its assignment.");
     const reference = dataApi.doc(db, "classes", id);
-    const existing = await transaction.get(reference);
-    if (existing.data()?.deleting) throw new Error("This class is being deleted. Finish its deletion first.");
-    if (!existing.exists()) transaction.set(reference, { name: id, teacherEmail: null });
-    return { id, ...(existing.exists() ? existing.data() : { name: id, teacherEmail: null }) };
+    let existing;
+    try { existing = await transaction.get(reference); }
+    catch (error) {
+      if (error.code === "permission-denied") throw new Error("That class name is unavailable. Choose another name or ask a super admin.");
+      throw error;
+    }
+    if (existing.exists()) throw new Error("That class name is already in use. Choose another name.");
+    // A super admin may create additional unassigned classes; their first is their own.
+    const own = !approval.data().classId;
+    const record = { name: id, teacherEmail: own ? email : null };
+    transaction.set(reference, record);
+    if (own) transaction.update(approvalRef, { classId: id });
+    return { id, ...record };
   });
+  await isTeacher(auth.currentUser);
+  return result;
 }
 
 function normaliseClassName(name) {
@@ -274,6 +380,7 @@ function normaliseClassName(name) {
 }
 
 async function requireClassInTransaction(transaction, name) {
+  requireOwnClass(name);
   const snapshot = await transaction.get(dataApi.doc(db, "classes", name));
   if (!snapshot.exists() || snapshot.data().deleting) throw new Error("This class is unavailable. Refresh the classes and choose another.");
   return snapshot;
@@ -289,6 +396,8 @@ export async function editStudent(id, nickname, className) {
     const profile = await transaction.get(reference);
     if (!profile.exists() || profile.data().deleting) throw new Error("This student is unavailable or being deleted.");
     const before = profile.data();
+    requireManagedStudent(before);
+    requireOwnClass(className);
     if (className && className !== before.className) await requireClassInTransaction(transaction, className);
     const changes = { nickname, className, classNames: className === before.className ? before.classNames : className ? [className] : [] };
     if (nickname !== before.nickname || className !== before.className) transaction.update(reference, changes);
@@ -297,28 +406,33 @@ export async function editStudent(id, nickname, className) {
 }
 
 export async function assignClassTeacher(id, address) {
-  requireApprovedTeacher();
+  requireSuperAdmin();
   const teacherEmail = address ? normaliseEmail(address) : null;
   return dataApi.runTransaction(db, async transaction => {
     const snapshot = await requireClassInTransaction(transaction, id);
     if ((snapshot.data().teacherEmail || null) === teacherEmail) return;
-    if (teacherEmail) {
-      const teacher = await transaction.get(dataApi.doc(db, "teachers", teacherEmail));
-      if (!teacher.exists() || !teacher.data().enabled || teacher.data().deleting) throw new Error("Choose an enabled teacher. Refresh the teacher list if needed.");
-    }
+    const oldEmail = snapshot.data().teacherEmail;
+    const oldRef = oldEmail ? dataApi.doc(db, "teachers", oldEmail) : null;
+    const old = oldRef ? await transaction.get(oldRef) : null;
+    const newRef = teacherEmail ? dataApi.doc(db, "teachers", teacherEmail) : null;
+    const target = newRef ? await transaction.get(newRef) : null;
+    if (teacherEmail && (!target.exists() || !target.data().enabled || target.data().deleting)) throw new Error("Choose an enabled teacher.");
+    if (target?.data()?.classId && target.data().classId !== id) throw new Error("This teacher already has a class. Unassign their current class first.");
+    if (old?.exists() && old.data().classId === id) transaction.update(oldRef, { classId: null });
+    if (newRef) transaction.update(newRef, { classId: id });
     transaction.update(snapshot.ref, { teacherEmail });
   });
 }
 
 export async function deleteTeacher(address, onProgress = () => {}) {
-  requireApprovedTeacher();
+  requireSuperAdmin();
   const email = normaliseEmail(address);
   if (email === auth.currentUser.email?.toLowerCase()) throw new Error("You can’t delete your own teacher account.");
   const reference = dataApi.doc(db, "teachers", email);
   const exists = await dataApi.runTransaction(db, async transaction => {
     const actor = await transaction.get(dataApi.doc(db, "teachers", normaliseEmail(auth.currentUser.email)));
     const target = await transaction.get(reference);
-    if (!actor.exists() || !actor.data().enabled) throw new Error("Your teacher access is no longer enabled.");
+    if (!actor.exists() || !actor.data().enabled || actor.data().role !== "superadmin") throw new Error("Your teacher access is no longer enabled.");
     if (!target.exists()) return false;
     transaction.update(reference, { enabled: false, deleting: true, updatedAt: new Date().toISOString(), updatedByUid: auth.currentUser.uid });
     return true;
@@ -343,11 +457,14 @@ export async function deleteTeacher(address, onProgress = () => {}) {
 }
 
 export async function deleteClass(id, onProgress = () => {}) {
-  requireApprovedTeacher();
+  requireSuperAdmin();
   const reference = dataApi.doc(db, "classes", id);
   const exists = await dataApi.runTransaction(db, async transaction => {
     const current = await transaction.get(reference);
     if (!current.exists()) return false;
+    const assignedRef = current.data().teacherEmail ? dataApi.doc(db, "teachers", current.data().teacherEmail) : null;
+    const assigned = assignedRef ? await transaction.get(assignedRef) : null;
+    if (assigned?.exists() && assigned.data().classId === id) transaction.update(assignedRef, { classId: null });
     transaction.update(reference, { deleting: true, teacherEmail: null });
     return true;
   });

@@ -93,6 +93,12 @@ export function activeProfile() {
 function setActive(id) { memory.activeId = id; }
 
 export function isTeacher() { return store.teacher; }
+export function isSuperAdmin() { return store.teacher && store.cloud?.teacherAccess()?.role === "superadmin"; }
+export function ownClassId() { return store.teacher ? store.cloud?.teacherAccess()?.classId || null : null; }
+function requireSuperAdmin() {
+  requireTeacher();
+  if (!isSuperAdmin()) throw new Error("Only a super admin can manage other classes and teachers.");
+}
 
 function requireTeacher() {
   if (!store.teacher || !store.user || !store.cloud) throw new Error("Sign in with an approved teacher Google account.");
@@ -158,13 +164,9 @@ export async function classes() {
 
 export async function addClass(name) {
   requireTeacher();
-  const existing = memory.reads.get("classes");
-  const normalised = name.trim().toUpperCase();
-  const saved = existing?.value?.find(item => item.name === normalised);
-  if (saved?.deleting) throw new Error("This class is being deleted. Finish its deletion first.");
-  if (saved && Date.now() - existing.time < READ_TTL) return saved;
   const created = await store.cloud.createClass(name);
   invalidateReads("classes");
+  invalidateReads("students:");
   return created;
 }
 
@@ -182,7 +184,13 @@ export async function students(after = null) {
   return { ...result, students: [...result.students] };
 }
 
-export function refreshTeacherData() {
+export async function refreshTeacherData() {
+  requireTeacher();
+  store.teacher = await store.cloud.isTeacher(store.user);
+  memory.profiles = [];
+  memory.games = [];
+  memory.history.clear();
+  memory.reads.clear();
   requireTeacher();
   invalidateReads("students:");
   invalidateReads("teachers:");
@@ -197,19 +205,19 @@ export async function editStudent(id, nickname, className) {
 }
 
 export async function assignClassTeacher(id, email) {
-  requireTeacher();
+  requireSuperAdmin();
   await store.cloud.assignClassTeacher(id, email);
   invalidateReads("classes");
 }
 
 export async function deleteTeacher(email, onProgress) {
-  requireTeacher();
+  requireSuperAdmin();
   try { await store.cloud.deleteTeacher(email, onProgress); }
   finally { invalidateReads("teachers:"); invalidateReads("classes"); }
 }
 
 export async function deleteClass(id, onProgress) {
-  requireTeacher();
+  requireSuperAdmin();
   try { await store.cloud.deleteClass(id, onProgress); }
   finally { invalidateReads("students:"); invalidateReads("classes"); }
 }
@@ -231,19 +239,20 @@ export async function deleteStudent(id, onProgress) {
 }
 
 export async function teachers(after = null) {
-  if (!store.teacher || !store.cloud) throw new Error("Sign in with an approved teacher Google account to manage teachers.");
+  requireSuperAdmin();
   const result = await cachedRead(`teachers:${after?.id || "first"}`, () => store.cloud.listTeachers(after));
   return { ...result, teachers: [...result.teachers] };
 }
 
 export async function setTeacherAccess(email, enabled) {
-  if (!store.teacher || !store.cloud) throw new Error("Sign in with an approved teacher Google account to manage teachers.");
+  requireSuperAdmin();
   await store.cloud.setTeacherAccess(email, enabled);
   invalidateReads("teachers:");
 }
 
 function requireStudentResults(id) {
   if (!store.user || !store.cloud || (!isTeacher() && activeProfile()?.id !== id)) throw new Error("Sign in to view student results.");
+  if (isTeacher() && !isSuperAdmin() && (!ownClassId() || !memory.profiles.some(profile => profile.id === id && profile.className === ownClassId()))) throw new Error("You can only view results for students in your own class.");
 }
 
 async function gamePage(id, range = {}, refresh = false) {
@@ -286,6 +295,7 @@ export async function gamesFor(id, { loadMore = false, refresh = false } = {}) {
 
 export async function reportGamesFor(id, range, { refresh = false } = {}) {
   requireTeacher();
+  requireStudentResults(id);
   return gamePage(id, range, refresh);
 }
 

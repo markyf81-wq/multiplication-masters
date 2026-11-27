@@ -146,7 +146,7 @@ export async function renderTeacherResults({ container, data, isCurrent, errorMe
     const classCounts = new Map();
     for (const student of facetStudents("class")) {
       const count = loadedGroups === null ? 1 : matchingGames(student).length;
-      for (const name of classNamesFor(student).length ? classNamesFor(student) : [UNASSIGNED_CLASS]) classCounts.set(name, (classCounts.get(name) || 0) + count);
+      for (const name of data.isSuperAdmin() ? (classNamesFor(student).length ? classNamesFor(student) : [UNASSIGNED_CLASS]) : [data.ownClassId()]) classCounts.set(name, (classCounts.get(name) || 0) + count);
     }
     const classNames = [...new Set([...classes.map(item => item.name), ...classCounts.keys(), ...(classValue ? [classValue] : [])])].sort();
     form.elements.className.innerHTML = '<option value="">All classes</option>' + classNames.filter(name => classCounts.has(name) || name === classValue).map(name => `<option value="${esc(name)}" ${name === classValue ? "selected" : ""} ${!classCounts.has(name) ? "disabled" : ""}>${esc(classOptionLabel(name))} (${classCounts.get(name) || 0}${loadedGroups === null ? " students" : " games"})</option>`).join("");

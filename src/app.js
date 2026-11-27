@@ -73,7 +73,7 @@ function errorMessage(error) {
   if (error?.code === "auth/popup-closed-by-user") return "Sign-in was closed. You can try again whenever you’re ready.";
   if (error?.code === "auth/popup-blocked") return "Please allow the Google sign-in popup, then try again.";
   if (error?.code === "permission-denied") return data.isTeacher()
-    ? "The database denied this action. The project administrator needs to check your teacher access and publish the latest Firestore rules."
+    ? "You do not have access to this class or student. Refresh your teacher desk or ask a super admin for help."
     : "Access isn’t available for this account. Your teacher can help check the account setup.";
   if (error?.code === "auth/unauthorized-domain") return "This website’s address needs to be added to Firebase’s authorised domains.";
   return error?.message || "Something didn’t connect. Please try again.";
@@ -81,7 +81,7 @@ function errorMessage(error) {
 
 function updateHeader() {
   const profile = data.activeProfile();
-  document.querySelector("#profile-label").textContent = profile?.nickname || (data.store.teacher ? "Teacher account" : "Sign in");
+  document.querySelector("#profile-label").textContent = profile?.nickname || (data.store.teacher ? (data.isSuperAdmin() ? "Super admin" : "Teacher account") : "Sign in");
   document.querySelector(".profile-button .avatar").textContent = profile ? profile.nickname[0].toUpperCase() : "✦";
   document.querySelector("#teacher-nav").hidden = !data.isTeacher();
   document.querySelector("#results-nav").hidden = !data.isTeacher();
@@ -224,7 +224,7 @@ function historyRow(game) {
 
 async function renderTeacher(renderId) {
   if (!data.isTeacher()) {
-    main.innerHTML = `<section class="empty-state"><span class="empty-symbol">✦</span><h1>Teacher sign-in</h1><p>Sign in with an approved teacher Google account to view students across all classes.</p><button class="button" type="button" data-action="account">Open account ${icon("arrow")}</button></section>`;
+    main.innerHTML = `<section class="empty-state"><span class="empty-symbol">✦</span><h1>Teacher sign-in</h1><p>Sign in with an approved teacher Google account to manage your class and view its students.</p><button class="button" type="button" data-action="account">Open account ${icon("arrow")}</button></section>`;
     addTeacherGuideLink();
     return;
   }
@@ -232,11 +232,11 @@ async function renderTeacher(renderId) {
   try {
     const [result, savedClasses, teacherResult] = await Promise.all([
       data.students(), data.classes(),
-      data.store.teacher ? data.teachers().catch(error => ({ teachers: [], error })) : null,
+      data.isSuperAdmin() ? data.teachers().catch(error => ({ teachers: [], error })) : null,
     ]);
     if (renderId !== state.renderId) return;
     const deletingClasses = new Set(savedClasses.filter(item => item.deleting).map(item => item.name));
-    const classes = [...new Set([...savedClasses.map(item => item.name), ...result.students.flatMap(classNamesFor)])]
+    const classes = [...new Set([...savedClasses.map(item => item.name), ...(data.isSuperAdmin() ? result.students.flatMap(classNamesFor) : [])])]
       .filter(name => !deletingClasses.has(name))
       .filter(Boolean).sort().map(name => ({ id: name, name }));
     Object.assign(state, { teacherStudents: result.students, teacherCursor: result.cursor, teacherMore: result.more, teacherClasses: classes, classRecords: savedClasses });
@@ -245,7 +245,7 @@ async function renderTeacher(renderId) {
       teacherAccountMore: !!teacherResult?.more, teacherAccountError: teacherResult?.error || null,
     });
     main.removeAttribute("aria-busy");
-    main.innerHTML = `<section class="page-heading"><span class="eyebrow">TEACHER DESK</span><h1>Teacher desk</h1><p class="muted">Manage classes, students and teachers.</p></section><section class="panel"><div class="section-heading"><h2>Students & classes</h2><button class="text-link" type="button" data-action="refresh-teacher-data">Refresh</button></div><div class="teacher-tools"><label class="search-field"><span class="sr-only">Search students</span><input type="search" id="student-search" placeholder="Find a student…" value="${esc(state.filter)}"></label><label><span class="sr-only">Filter by class</span><select id="class-filter"><option value="">All classes</option>${classes.map(item => `<option ${state.classFilter === item.name ? "selected" : ""} value="${esc(item.name)}">${esc(item.name)}</option>`).join("")}</select></label></div><div id="student-list"></div><div class="load-more-row"><span id="student-count" class="small muted"></span><button class="button secondary small-button" type="button" data-action="load-students" ${state.teacherMore ? "" : "hidden"}>Load more students</button></div></section><div class="teacher-forms"><section class="panel"><h2>Add a class</h2><form id="class-form" class="stack-form"><label>Class name<input name="className" placeholder="e.g. 4F" maxlength="24" required pattern="([A-Za-z0-9 _]|-)+"></label><button class="button secondary" type="submit">Add class +</button></form></section><section class="panel"><h2>Add a student</h2><form id="student-form" class="stack-form"><div class="field-pair"><label>Name<input name="nickname" placeholder="e.g. Alex" maxlength="32" required></label><label>Class<select name="className" required><option value="">Choose a class</option>${classes.map(item => `<option value="${esc(item.name)}">${esc(item.name)}</option>`).join("")}</select></label></div><p class="small muted">Students sign in with their email and password, or Google account.</p><button class="button" type="submit">Add student +</button></form></section></div>`;
+    main.innerHTML = `<section class="page-heading"><span class="eyebrow">TEACHER DESK</span><h1>Teacher desk</h1><p class="muted">${data.isSuperAdmin() ? "Manage all classes, students and teachers." : data.ownClassId() ? "Manage your class and its students." : "Create and name your class to start adding students."}</p></section><section class="panel"><div class="section-heading"><h2>Students & classes</h2><button class="text-link" type="button" data-action="refresh-teacher-data">Refresh</button></div><div class="teacher-tools"><label class="search-field"><span class="sr-only">Search students</span><input type="search" id="student-search" placeholder="Find a student…" value="${esc(state.filter)}"></label><label><span class="sr-only">Filter by class</span><select id="class-filter"><option value="">All classes</option>${classes.map(item => `<option ${state.classFilter === item.name ? "selected" : ""} value="${esc(item.name)}">${esc(item.name)}</option>`).join("")}</select></label></div><div id="student-list"></div><div class="load-more-row"><span id="student-count" class="small muted"></span><button class="button secondary small-button" type="button" data-action="load-students" ${state.teacherMore ? "" : "hidden"}>Load more students</button></div></section><div class="teacher-forms"><section class="panel"><h2>Add a class</h2><form id="class-form" class="stack-form"><label>Class name<input name="className" placeholder="e.g. 4F" maxlength="24" required pattern="([A-Za-z0-9 _]|-)+"></label><button class="button secondary" type="submit">Add class +</button></form></section><section class="panel"><h2>Add a student</h2><form id="student-form" class="stack-form"><div class="field-pair"><label>Name<input name="nickname" placeholder="e.g. Alex" maxlength="32" required></label><label>Class<select name="className" required><option value="">Choose a class</option>${classes.map(item => `<option value="${esc(item.name)}">${esc(item.name)}</option>`).join("")}</select></label></div><p class="small muted">Students sign in with their email and password, or Google account.</p><button class="button" type="submit">Add student +</button></form></section></div>`;
     renderStudentList();
     addTeacherGuideLink();
     enhanceTeacherSetup();
@@ -256,7 +256,7 @@ async function renderTeacher(renderId) {
       isBusy: () => state.adminBusy, setBusy: busy => { state.adminBusy = busy; }, errorMessage,
       onChanged: async action => {
         if (action.type === "class-delete" && state.classFilter === action.id) state.classFilter = "";
-        data.refreshTeacherData();
+        await data.refreshTeacherData();
         await render();
       },
     });
@@ -271,11 +271,12 @@ async function renderTeacher(renderId) {
 function teacherInviteUrl(email) {
   const link = new URL("#teacher", publicAppUrl).href;
   const subject = "You're invited to Multiplication Masters";
-  const body = `Hi,\n\nYou've been added as a teacher in Multiplication Masters.\n\nOpen ${link}\n\nSign in with Google using ${email}. You can manage classes, add students and view their results.\n\nThanks!`;
+  const body = `Hi,\n\nYou've been added as a teacher in Multiplication Masters.\n\nOpen ${link}\n\nSign in with Google using ${email}. Create your class, then add students and view their results. Only a super admin can move an existing student from another class.\n\nThanks!`;
   return `mailto:${encodeURIComponent(email)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
 }
 
 function renderTeacherAccess() {
+  if (!data.isSuperAdmin()) return;
   let panel = document.querySelector("#teacher-access-panel");
   if (!panel) {
     panel = document.createElement("section");
@@ -284,27 +285,28 @@ function renderTeacherAccess() {
     main.append(panel);
   }
   if (!data.store.teacher) {
-    panel.innerHTML = '<h2>Teacher access</h2><p class="muted">Sign in with an approved teacher Google account to add other teachers. </p>';
+    panel.innerHTML = '<h2>Teacher access</h2><p class="muted">Sign in with a super admin Google account to add teachers. </p>';
     return;
   }
   const ownEmail = data.store.user.email.toLowerCase();
   const gameLink = new URL("#teacher", publicAppUrl).href;
-  panel.innerHTML = `<div class="section-heading"><div><h2>Teachers</h2></div><span class="tiny-chip">Shared admin access</span></div>
-    <p class="muted">Every approved teacher can view all student results, manage classes and add other teachers. Add their Google email, then share the game link. They sign in with that account.</p>
+  panel.innerHTML = `<div class="section-heading"><div><h2>Teachers</h2></div><span class="tiny-chip">Super admin controls</span></div>
+    <p class="muted">Teachers can create one class and manage only its students and results. Super admins manage all classes, students and teacher access. New teachers start without a class. Add their Google email, then share the game link.</p>
     <form id="teacher-access-form" class="teacher-access-form"><label>Teacher Google email<input name="email" type="email" required maxlength="254" autocomplete="off" placeholder="teacher@school.example"></label><button class="button secondary" type="submit">Add a teacher +</button></form>
     <p class="small muted">Adding a teacher opens an invitation in your email app. Check the From account and press Send. You can also share the link: <a class="text-link teacher-game-link" href="${esc(gameLink)}">${esc(gameLink)}</a></p>
-    ${state.teacherAccountError ? `<p class="notice">Couldn’t load teachers. ${esc(errorMessage(state.teacherAccountError))}</p><button class="text-link" type="button" data-action="reload-teachers">Reload teachers →</button>` : `<div class="scroll-table"><table><thead><tr><th>Google account</th><th>Access</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody>${state.teacherAccounts.map(teacher => `<tr><th class="teacher-email">${esc(teacher.email)}${teacher.email === ownEmail ? ' <span class="small muted">(you)</span>' : ""}</th><td>${teacher.deleting ? "Deletion incomplete" : teacher.enabled ? "Ready to sign in" : "Disabled"}</td><td>${teacher.email === ownEmail ? '<span class="small muted">Your current account</span>' : `${teacher.enabled ? `<a class="text-link teacher-invite-link" href="${esc(teacherInviteUrl(teacher.email))}">Invite by email</a>` : ""}${!teacher.deleting ? `<button class="text-link" type="button" data-teacher-email="${esc(teacher.email)}" data-teacher-enabled="${!teacher.enabled}">${teacher.enabled ? "Disable access" : "Restore access"}</button>` : ""}<button class="text-link danger-link" type="button" data-delete-teacher="${esc(teacher.email)}">${teacher.deleting ? "Finish deletion" : "Delete teacher"}</button>`}</td></tr>`).join("")}</tbody></table></div><div class="load-more-row"><span class="small muted">${state.teacherAccounts.length} teacher account${state.teacherAccounts.length === 1 ? "" : "s"} loaded</span><button class="button secondary small-button" type="button" data-action="load-teachers" ${state.teacherAccountMore ? "" : "hidden"}>Load more teachers</button></div>`}`;
+    ${state.teacherAccountError ? `<p class="notice">Couldn’t load teachers. ${esc(errorMessage(state.teacherAccountError))}</p><button class="text-link" type="button" data-action="reload-teachers">Reload teachers →</button>` : `<div class="scroll-table"><table><thead><tr><th>Google account</th><th>Access</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody>${state.teacherAccounts.map(teacher => `<tr><th class="teacher-email">${esc(teacher.email)}${teacher.email === ownEmail ? ' <span class="small muted">(you)</span>' : ""}</th><td>${teacher.deleting ? "Deletion incomplete" : !teacher.enabled ? "Disabled" : teacher.role === "superadmin" ? "Super admin" : "Teacher"}</td><td>${teacher.email === ownEmail ? '<span class="small muted">Your current account</span>' : `${teacher.enabled ? `<a class="text-link teacher-invite-link" href="${esc(teacherInviteUrl(teacher.email))}">Invite by email</a>` : ""}${!teacher.deleting ? `<button class="text-link" type="button" data-teacher-email="${esc(teacher.email)}" data-teacher-enabled="${!teacher.enabled}">${teacher.enabled ? "Disable access" : "Restore access"}</button>` : ""}<button class="text-link danger-link" type="button" data-delete-teacher="${esc(teacher.email)}">${teacher.deleting ? "Finish deletion" : "Delete teacher"}</button>`}</td></tr>`).join("")}</tbody></table></div><div class="load-more-row"><span class="small muted">${state.teacherAccounts.length} teacher account${state.teacherAccounts.length === 1 ? "" : "s"} loaded</span><button class="button secondary small-button" type="button" data-action="load-teachers" ${state.teacherAccountMore ? "" : "hidden"}>Load more teachers</button></div>`}`;
 }
 
 function confirmTeacherAccess(email, enabled, { invite = false } = {}) {
-  if (!data.store.teacher || state.changingTeacherAccess) return;
+  if (!data.isSuperAdmin() || state.changingTeacherAccess) return;
   email = email.trim().toLowerCase();
   if (!/^[^\s@/]+@[^\s@/]+\.[^\s@/]+$/.test(email) || email.length > 254) { toast("Please enter a valid Google email address."); return; }
   if (email === data.store.user.email.toLowerCase()) { toast("You can’t change your own teacher access. Ask another teacher if you need help."); return; }
+  const existingTeacher = state.teacherAccounts.find(teacher => teacher.email === email);
   state.pendingTeacherAccess = { email, enabled, invite };
   document.querySelector("#teacher-access-title").textContent = enabled ? "Give teacher access?" : "Disable teacher access?";
   document.querySelector("#teacher-access-description").textContent = enabled
-    ? `${email} will be able to view every student’s records, manage classes and give other teachers access. They must sign in using this Google account.${invite ? " An invitation will open in your email app, ready to send." : ""}`
+    ? `${email} will have ${existingTeacher?.role === "superadmin" ? "super admin access to all classes, students and teacher management" : "teacher access to their own single class and its students. New teacher accounts start without a class"}. They must sign in using this Google account.${invite ? " An invitation will open in your email app, ready to send." : ""}`
     : `${email} will lose access to shared classes, student results and teacher management. Their account and student records won’t be deleted.`;
   document.querySelector("#teacher-access-status").textContent = "";
   teacherAccessDialog.querySelector('[data-action="confirm-teacher-access"]').textContent = enabled ? "Grant teacher access" : "Disable access";
@@ -323,12 +325,20 @@ async function refreshTeachers(after = null) {
 function enhanceTeacherSetup() {
   const form = main.querySelector("#student-form");
   const label = document.createElement("label");
-  label.innerHTML = 'School Google email<input name="email" type="email" required maxlength="254" placeholder="student@school.example" autocomplete="off">';
+  label.innerHTML = 'Email<input name="email" type="email" required maxlength="254" placeholder="student@school.example" autocomplete="off">';
   form.querySelector(".field-pair").after(label);
-  form.querySelector("p").textContent = "The student signs in using this email. If they already exist, their class is added without duplicating their progress. ";
+  form.querySelector("p").textContent = "Adding a student also sets up their shared-password login. Only a super admin can move a student from another class.";
+  if (!data.isSuperAdmin() && data.ownClassId()) main.querySelector("#class-form").closest("section").hidden = true;
+  if (!state.teacherClasses.length) {
+    const notice = document.createElement("p");
+    notice.className = "notice";
+    notice.textContent = "Create and name your class before adding or importing students.";
+    form.prepend(notice);
+    form.querySelectorAll("input, select, button").forEach(field => { field.disabled = true; });
+  } else if (!data.isSuperAdmin()) form.elements.className.value = data.ownClassId();
   const panel = document.createElement("section");
   panel.className = "panel student-import-panel";
-  panel.innerHTML = `<div><h2>Import students</h2><p class="muted">Paste student names and Google emails from a spreadsheet.</p></div><button class="button secondary" type="button" data-action="open-student-import">Bulk import ${icon("arrow")}</button>`;
+  panel.innerHTML = `<div><h2>Import students</h2><p class="muted">Paste student names and Google emails from a spreadsheet.</p></div><button class="button secondary" type="button" data-action="open-student-import" ${state.teacherClasses.length ? "" : "disabled"}>Bulk import ${icon("arrow")}</button>`;
   main.querySelector(".teacher-forms").after(panel);
 }
 
@@ -351,7 +361,7 @@ function showStudentImportPreview() {
     ${preview.errors ? `<p class="notice" role="alert">Fix ${preview.errors} row${preview.errors === 1 ? "" : "s"} before importing.</p>` : ""}
     ${preview.duplicates ? `<p class="small muted">${preview.duplicates} repeated email${preview.duplicates === 1 ? " is" : "s are"} skipped. The first row for each email is used.</p>` : ""}
     ${!preview.rows.length ? '<p class="notice">Paste at least one student row below the optional header.</p>' : `<div class="scroll-table student-import-roster"><table><thead><tr><th>Row</th><th>Student name</th><th>Google email</th><th>Status</th></tr></thead><tbody>${preview.rows.map(row => `<tr class="${row.errors.length ? "import-row-error" : ""}"><td>${row.line}</td><td>${esc(row.nickname)}</td><td>${esc(row.email)}</td><td>${row.errors.length ? esc(row.errors.join(" ")) : row.duplicate ? "Duplicate · skipped" : "Ready"}</td></tr>`).join("")}</tbody></table></div>`}
-    <p class="small muted">Existing accounts keep their name, results and medals. This class is added to their account.</p>
+    <p class="small muted">${data.isSuperAdmin() ? "Existing accounts keep their name, results and medals and move into the selected class." : "Existing students in your class keep their records. Students outside your class cannot be imported; ask a super admin to move them."}</p>
     <div class="dialog-actions"><button class="button secondary" type="button" data-action="edit-student-import">Edit rows or class</button><button class="button" type="button" data-action="confirm-student-import" ${!count || preview.errors ? "disabled" : ""}>Import ${count} student${count === 1 ? "" : "s"}</button></div>`;
   document.querySelector("#student-import-title").focus();
 }
@@ -387,7 +397,7 @@ function renderStudentList() {
   const matching = state.teacherStudents.filter(profile =>
     `${profile.nickname} ${profile.email || ""}`.toLowerCase().includes(state.filter.trim().toLowerCase()));
   const classCounts = new Map();
-  for (const profile of matching) for (const name of classNamesFor(profile).length ? classNamesFor(profile) : [UNASSIGNED_CLASS]) {
+  for (const profile of matching) for (const name of data.isSuperAdmin() ? (classNamesFor(profile).length ? classNamesFor(profile) : [UNASSIGNED_CLASS]) : [data.ownClassId()]) {
     if (name) classCounts.set(name, (classCounts.get(name) || 0) + 1);
   }
   const classFilter = document.querySelector("#class-filter");
@@ -763,7 +773,7 @@ function openAccount() {
   status.hidden = true;
   status.textContent = "";
   const content = document.querySelector("#account-content");
-  content.innerHTML = `${data.store.user ? `<div class="account-current"><div><strong>${data.store.teacher ? "Teacher account" : esc(profile?.nickname || "Student account")}</strong><span>${esc(data.store.user.email)}</span>${profile ? `<span>Class ${esc(classLabel(profile))}</span>` : ""}</div></div>` : ""}
+  content.innerHTML = `${data.store.user ? `<div class="account-current"><div><strong>${data.store.teacher ? (data.isSuperAdmin() ? "Super admin" : "Teacher account") : esc(profile?.nickname || "Student account")}</strong><span>${esc(data.store.user.email)}</span>${profile ? `<span>Class ${esc(classLabel(profile))}</span>` : ""}</div></div>` : ""}
     ${data.isTeacher() ? "" : `<form id="student-login-form" class="stack-form student-login-form"><h3>Student sign-in</h3><label>Email<input name="email" type="email" maxlength="254" autocomplete="username" autocapitalize="off" spellcheck="false" inputmode="email" required></label><label>Password<input name="password" type="password" autocomplete="current-password" required></label><button class="button" type="submit" ${data.store.configured ? "" : "disabled"}>Sign in</button></form><p class="account-login-divider">Or use Google</p>`}
     <button class="button google-button" type="button" data-action="google-login" ${data.store.configured ? "" : "disabled"}><span aria-hidden="true" class="google-g">G</span> ${data.store.user ? "Switch Google account" : "Sign in with Google"}</button>
     <p class="small muted account-login-note">Teachers use Google sign-in.</p>${!data.store.configured ? '<p class="notice">Sign-in is not configured. Contact your teacher.</p>' : ""}${data.isTeacher() ? '<button class="text-link account-signout" type="button" data-action="teacher-desk">Teacher desk →</button>' : ""}${data.store.user ? '<button class="text-link account-signout" type="button" data-action="signout">Sign out</button>' : ""}`;
@@ -823,7 +833,7 @@ async function performStudentImport(batch) {
 }
 
 async function handleAction(action, button) {
-  if (action === "refresh-teacher-data") { data.refreshTeacherData(); await render(); return; }
+  if (action === "refresh-teacher-data") { await data.refreshTeacherData(); await render(); return; }
   if (action === "retry-first-round-save") { if (gameSessionIsValid() && state.game.firstRound) await saveFirstRoundNow(state.game); return; }
   if (action === "cancel-student-management") { if (!state.changingStudent) studentManageDialog.close(); return; }
   if (action === "confirm-student-management") { await performStudentManagement(); return; }
@@ -1036,7 +1046,13 @@ document.addEventListener("submit", async event => {
       toast(`${nickname} has been added to ${className}.`);
       navigate("teacher");
     }
-  } catch (error) { toast(errorMessage(error)); }
+  } catch (error) {
+    if (form.id === "student-form" && form.isConnected) {
+      let notice = form.querySelector('[data-student-error]');
+      if (!notice) { notice = document.createElement("p"); notice.className = "notice"; notice.dataset.studentError = ""; notice.setAttribute("role", "alert"); form.append(notice); }
+      notice.textContent = errorMessage(error);
+    } else toast(errorMessage(error));
+  }
   finally { if (button?.isConnected) button.disabled = false; }
 });
 

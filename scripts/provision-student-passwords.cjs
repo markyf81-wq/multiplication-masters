@@ -8,6 +8,12 @@ const { Writable } = require('node:stream');
 
 const projectId = process.argv.find(arg => arg.startsWith('--project='))?.slice(10);
 const apply = process.argv.includes('--apply');
+const missingOnly = process.argv.includes('--missing-only');
+const configureSharedPassword = process.argv.includes('--configure-shared-password');
+const emailArgument = process.argv.find(arg => arg.startsWith('--email='));
+const targetEmail = emailArgument?.slice(8).trim().toLowerCase();
+if (emailArgument !== undefined && (!/^[^\s@/]+@[^\s@/]+\.[^\s@/]+$/.test(targetEmail) || targetEmail.length > 254)) throw new Error('Supply a valid --email value. Nothing changed.');
+if (process.argv.slice(2).some(arg => !['--apply', '--missing-only', '--configure-shared-password'].includes(arg) && !arg.startsWith('--project=') && !arg.startsWith('--email='))) throw new Error('Unknown argument. Use --project, optional --email, --missing-only, --configure-shared-password and --apply. Nothing changed.');
 if (!projectId) throw new Error('Supply --project=YOUR_FIREBASE_PROJECT_ID. Add --apply to provision passwords.');
 if (process.env.FIREBASE_AUTH_EMULATOR_HOST || process.env.FIRESTORE_EMULATOR_HOST) throw new Error('Remove emulator environment settings before provisioning real accounts.');
 
@@ -38,12 +44,13 @@ function prompt(label, hidden = false) {
 
 async function main() {
   const [profiles, approvals] = await Promise.all([
-    db.collection('students').get(), db.collection('teachers').get(),
+    (targetEmail ? db.collection('students').where('email', '==', targetEmail) : db.collection('students')).get(), db.collection('teachers').get(),
   ]);
+  if (targetEmail && profiles.size > 1) throw new Error('Multiple profiles use this email. Resolve the conflict before provisioning.');
   // Exclude every teacher approval, including disabled approvals.
   const teacherEmails = new Set(approvals.docs.map(doc => normalise(doc.id)));
   const candidates = [];
-  const counts = { inactive: 0, teachers: 0, conflicts: 0, existing: 0, new: 0, provisioned: 0, failed: 0 };
+  const counts = { inactive: 0, teachers: 0, conflicts: 0, existing: 0, new: 0, provisioned: 0, failed: 0, ready: 0 };
   for (const document of profiles.docs) {
     const profile = document.data();
     const email = normalise(profile.email);
@@ -55,17 +62,21 @@ async function main() {
     try { user = await auth.getUserByEmail(email); }
     catch (error) { if (error.code !== 'auth/user-not-found') throw error; }
     if (user?.disabled || (profile.ownerUid && profile.ownerUid !== user?.uid)) { counts.conflicts++; continue; }
+    if (missingOnly && user && user.providerData.some(provider => provider.providerId === 'password') && profile.ownerUid === user.uid && (profile.passwordLoginReady === true || user.customClaims?.studentPasswordLogin === true)) { counts.ready++; continue; }
     candidates.push({ reference: document.ref, email, user });
     counts[user ? 'existing' : 'new']++;
   }
   console.log(`Project: ${projectId}`);
+  console.log(targetEmail ? 'Scope: one requested student.' : 'Scope: all eligible students.');
   console.log(`Eligible students: ${candidates.length} (${counts.existing} existing Auth accounts, ${counts.new} new Auth accounts).`);
+  console.log(`Already ready: ${counts.ready}.`);
+  if (configureSharedPassword) console.log('After confirmation, the shared password will be saved in private teacher-only Firebase configuration for automatic student setup.');
   console.log(`Skipped: ${counts.inactive} inactive/deleting, ${counts.teachers} teacher accounts, ${counts.conflicts} account/enrolment conflicts.`);
-  if (!apply || !candidates.length) {
+  if (!apply || (!candidates.length && !configureSharedPassword)) {
     console.log(apply ? 'No eligible accounts to change.' : 'Preview only. No records changed. Run with --apply to continue.');
     return;
   }
-  console.log('This sets the same app password on all eligible student accounts. Google account passwords are unchanged.');
+  console.log('This sets the same app password on the selected eligible student accounts. Google account passwords are unchanged.');
   console.log('Existing Auth identities, class memberships, game records and medals are preserved.');
   let password = await prompt('Student app password (hidden): ', true);
   let confirmation = await prompt('Enter it again (hidden): ', true);
@@ -76,6 +87,7 @@ async function main() {
     console.log('Cancelled. Nothing changed.');
     return;
   }
+  if (configureSharedPassword) await db.collection('settings').doc('studentLogin').set({ password });
   for (const [index, candidate] of candidates.entries()) {
     try {
       let user = candidate.user;
@@ -99,7 +111,7 @@ async function main() {
           || profile.data().active === false || profile.data().deleting
           || !enrolment.exists || !enrolment.data().active || enrolment.data().studentId !== candidate.reference.id
           || (profile.data().ownerUid && profile.data().ownerUid !== user.uid)) throw problem('setup/profile-conflict');
-        if (!profile.data().ownerUid) transaction.update(candidate.reference, { ownerUid: user.uid });
+        if (!profile.data().ownerUid || !profile.data().passwordLoginReady) transaction.update(candidate.reference, { ownerUid: user.uid, passwordLoginReady: true });
       });
       await auth.updateUser(user.uid, { password });
       const current = await auth.getUser(user.uid);
