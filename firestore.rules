@@ -22,7 +22,7 @@ service cloud.firestore {
     }
 
     function eligibleClass(profile) {
-      return profile.className != ''
+      return profile.get('claimPending', null) == null && profile.className != ''
         && exists(/databases/$(database)/documents/classes/$(profile.className))
         && get(/databases/$(database)/documents/classes/$(profile.className)).data.get('deleting', false) == false
         && get(/databases/$(database)/documents/classes/$(profile.className)).data.get('passwordUpdating', false) == false
@@ -185,7 +185,8 @@ service cloud.firestore {
     }
 
     function validProfile(profile) {
-      return profile.keys().hasOnly(['nickname', 'className', 'classNames', 'email', 'ownerUid', 'createdAt', 'medals', 'summary', 'active', 'deleting', 'passwordLoginReady', 'loginKeyId', 'loginValidAfter'])
+      return profile.keys().hasOnly(['nickname', 'className', 'classNames', 'email', 'ownerUid', 'createdAt', 'medals', 'summary', 'active', 'deleting', 'passwordLoginReady', 'loginKeyId', 'loginValidAfter', 'claimPending'])
+        && (profile.get('claimPending', null) == null || (profile.claimPending is string && profile.claimPending.size() == 36))
         && (profile.get('loginKeyId', null) == null || (profile.loginKeyId is string && profile.loginKeyId.size() > 0 && profile.loginKeyId.size() <= 64))
         && profile.get('loginValidAfter', 0) is int && profile.get('loginValidAfter', 0) >= 0
         && profile.get('passwordLoginReady', false) is bool
@@ -267,6 +268,26 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/teachers/$(email)).data.get('deleting', false) == true;
     }
 
+    // Teachers can confirm a move by exact enrolment reference without reading
+    // a foreign profile or class password. Only the owner-run helper completes it.
+    match /studentClaims/{requestId} {
+      allow get: if teacher() && (!exists(/databases/$(database)/documents/studentClaims/$(requestId))
+        || resource.data.createdByUid == request.auth.uid
+        || managesProfile(get(/databases/$(database)/documents/students/$(resource.data.studentId)).data));
+      allow list: if teacher() && managesProfile(get(/databases/$(database)/documents/students/$(resource.data.studentId)).data);
+      allow create: if teacher() && requestId.size() == 36
+        && request.resource.data.keys().hasOnly(['studentId', 'targetClassId', 'createdByUid', 'status', 'createdAt'])
+        && request.resource.data.createdByUid == request.auth.uid
+        && request.resource.data.studentId is string && request.resource.data.studentId.size() > 0 && request.resource.data.studentId.size() <= 128
+        && exists(/databases/$(database)/documents/students/$(request.resource.data.studentId))
+        && (superAdmin() || ownClass(request.resource.data.targetClassId))
+        && availableClass(request.resource.data.targetClassId) && request.resource.data.targetClassId != ''
+        && request.resource.data.status == 'pending' && request.resource.data.createdAt == request.time;
+      allow update: if false;
+      allow delete: if teacher() && managesProfile(get(/databases/$(database)/documents/students/$(resource.data.studentId)).data)
+        && get(/databases/$(database)/documents/students/$(resource.data.studentId)).data.get('deleting', false) == true;
+    }
+
     match /teachers/{email} {
       allow get: if superAdmin() || (signedIn() && email == request.auth.token.email.lower());
       allow list: if superAdmin();
@@ -322,7 +343,8 @@ service cloud.firestore {
       allow create, update: if teacher()
         && (!exists(/databases/$(database)/documents/enrolments/$(email)) || request.resource.data.studentId == resource.data.studentId)
         && managesProfile(getAfter(/databases/$(database)/documents/students/$(request.resource.data.studentId)).data)
-        && request.resource.data.keys().hasOnly(['email', 'studentId', 'active'])
+        && request.resource.data.keys().hasOnly(['email', 'studentId', 'active', 'claimRequestId'])
+        && (request.resource.data.get('claimRequestId', null) == null || request.resource.data.get('claimRequestId', null) == resource.data.get('claimRequestId', null))
         && request.resource.data.email == email && email == email.lower()
         && request.resource.data.studentId is string && request.resource.data.studentId.size() > 0
         && request.resource.data.active is bool
@@ -339,6 +361,7 @@ service cloud.firestore {
         && resource.data.email == request.auth.token.email.lower());
       allow list: if teacher() && managesProfile(resource.data);
       allow create: if teacher() && !exists(/databases/$(database)/documents/teachers/$(request.resource.data.email)) && validProfile(request.resource.data)
+        && request.resource.data.get('claimPending', null) == null
         && request.resource.data.className != '' && availableClass(request.resource.data.className)
         && profileLoginMatchesClass(request.resource.data)
         && (superAdmin() || (ownClass(request.resource.data.className) && request.resource.data.classNames == [request.resource.data.className]))
@@ -352,7 +375,7 @@ service cloud.firestore {
         && request.resource.data.summary.lastPlayed == null
         && request.resource.data.ownerUid is string && request.resource.data.get('passwordLoginReady', false) == true
         && getAfter(/databases/$(database)/documents/enrolments/$(request.resource.data.email)).data.studentId == studentId;
-      allow update: if validProfile(request.resource.data)
+      allow update: if resource.data.get('claimPending', null) == null && validProfile(request.resource.data)
         && (!resource.data.get('deleting', false) || request.resource.data.get('deleting', false))
         && request.resource.data.createdAt == resource.data.createdAt
         && request.resource.data.email == resource.data.email
@@ -369,7 +392,7 @@ service cloud.firestore {
           || (ownsStudent(studentId) && request.resource.data.ownerUid == resource.data.ownerUid
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['medals', 'summary']))
         );
-      allow delete: if teacher() && managesProfile(resource.data) && resource.data.get('deleting', false) == true
+      allow delete: if teacher() && managesProfile(resource.data) && resource.data.get('claimPending', null) == null && resource.data.get('deleting', false) == true
         && resource.data.get('active', true) == false
         && !existsAfter(/databases/$(database)/documents/enrolments/$(resource.data.email));
 

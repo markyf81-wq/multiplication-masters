@@ -1,9 +1,11 @@
-import { firebaseConfig } from "../config.js";
+import { firebaseConfig, studentClaimEndpoint } from "../config.js";
 import { gameStats, GAME_PAGE_SIZE } from "./game.js";
 import { createStudentLoginManager } from "./student-logins.js";
+import { createStudentClaimManager } from "./student-claims.js";
 
 let auth, db, authApi, dataApi, firebaseAppApi;
 let provisionLogin = null;
+let studentClaims = null;
 const loginKeys = new Map();
 let approvedTeacherUid = null;
 let teacherApproval = null;
@@ -213,6 +215,14 @@ export async function deleteStudent(studentId, onProgress = () => {}) {
     removed += games.size;
     onProgress(`${removed} game result${removed === 1 ? "" : "s"} deleted…`);
   }
+  onProgress("Deleting student move requests...");
+  while (true) {
+    const requests = await dataApi.getDocsFromServer(dataApi.query(dataApi.collection(db, "studentClaims"), dataApi.where("studentId", "==", studentId), dataApi.limit(100)));
+    if (requests.empty) break;
+    const batch = dataApi.writeBatch(db);
+    requests.docs.forEach(request => batch.delete(request.ref));
+    await batch.commit();
+  }
   onProgress("Deleting student profile and enrolment…");
   await dataApi.runTransaction(db, async transaction => {
     const profile = await transaction.get(reference);
@@ -287,6 +297,32 @@ async function waitForLoginReady(profile) {
   return profile;
 }
 
+function existingStudentError(email, studentId) {
+  const error = new Error("This student already exists. Choose a class to move them into, or skip them.");
+  error.code = "student/already-enrolled";
+  error.email = email;
+  error.studentId = studentId;
+  return error;
+}
+
+export async function lookupStudentEnrolment(address) {
+  requireApprovedTeacher();
+  const email = normaliseEmail(address);
+  const enrolment = await dataApi.getDocFromServer(dataApi.doc(db, "enrolments", email));
+  return enrolment.exists() ? { email, studentId: enrolment.data().studentId, active: enrolment.data().active } : null;
+}
+
+export async function claimStudent(address, className, studentId) {
+  const email = normaliseEmail(address);
+  className = normaliseClassName(className);
+  if (!className) throw new Error("Choose a destination class.");
+  requireOwnClass(className);
+  if (!studentClaims) studentClaims = createStudentClaimManager({ api: dataApi, db, endpoint: studentClaimEndpoint,
+    actor: () => approvedTeacherUid && auth.currentUser?.uid === approvedTeacherUid ? { uid: approvedTeacherUid, email: auth.currentUser.email } : null,
+    readStudent: getStudent });
+  return studentClaims.claim(email, className, studentId).then(waitForLoginReady);
+}
+
 export async function enrolStudent(nickname, className, address) {
   requireApprovedTeacher();
   className = normaliseClassName(className);
@@ -300,20 +336,8 @@ export async function enrolStudent(nickname, className, address) {
   const actorUid = auth.currentUser.uid;
   const classLogin = await getClassLogin(className);
   const preflight = await dataApi.getDocFromServer(enrolmentRef);
-  let beforeProfile = null;
-  if (preflight.exists()) {
-    let profile;
-    try { profile = await getStudent(preflight.data().studentId); }
-    catch (error) {
-      if (error.code === "permission-denied") throw new Error("This student already exists outside your class. Only a super admin can move them into your class.");
-      throw error;
-    }
-    if (!profile || profile.deleting) throw new Error("This student record needs administrator review before it can be added.");
-    requireManagedStudent(profile);
-    beforeProfile = profile;
-    if (teacherApproval?.role !== "superadmin" && profile.className !== className) throw new Error("This student already belongs to another class. Use Edit student to move them between your assigned classes, or ask a super admin for a transfer.");
-  }
-  const loginUid = await updateLogin(email, classLogin.key, beforeProfile, true);
+  if (preflight.exists()) throw existingStudentError(email, preflight.data().studentId);
+  const loginUid = await updateLogin(email, classLogin.key, null, true);
   if (auth.currentUser?.uid !== actorUid) throw new Error("The teacher account changed. Sign in again before adding students.");
   const newId = crypto.randomUUID();
   return dataApi.runTransaction(db, async transaction => {
@@ -323,27 +347,13 @@ export async function enrolStudent(nickname, className, address) {
     let existing;
     try { existing = await transaction.get(profileRef); }
     catch (error) {
-      if (enrolment.exists() && error.code === "permission-denied") throw new Error("This student already exists outside your class. Only a super admin can move them into your class.");
+      if (enrolment.exists() && error.code === "permission-denied") throw existingStudentError(email, studentId);
       throw error;
     }
     const currentClass = await requireClassInTransaction(transaction, className);
     if (currentClass.data().passwordUpdating || currentClass.data().loginKeyId !== classLogin.key.id) throw new Error("The class password changed during setup. Try adding the student again.");
     if (existing.exists()) {
-      if (teacherApproval?.role !== "superadmin") requireManagedStudent(existing.data());
-      // Imports retain membership. Use Edit student for moves between assigned classes.
-      const before = existing.data();
-      if (teacherApproval?.role !== "superadmin" && before.className !== className) throw new Error("This student already belongs to another class. Use Edit student to move them between your assigned classes, or ask a super admin for a transfer.");
-      if (before.deleting) throw new Error("This student’s records are being deleted. Finish the deletion before adding them again.");
-      if (before.ownerUid && before.ownerUid !== loginUid) throw new Error("This student is linked to a different login. Ask the project administrator to repair it.");
-      const active = before.active !== false && enrolment.data().active !== false;
-      const classNames = className ? [className] : [];
-      const changed = before.loginKeyId !== classLogin.key.id || !before.passwordLoginReady || !before.ownerUid || before.active !== active || classNames.length !== before.classNames?.length || classNames.some((name, index) => name !== before.classNames[index]);
-      const loginValidAfter = changed ? Math.ceil(Date.now() / 1000) : before.loginValidAfter || 0;
-      if (changed) {
-        transaction.update(profileRef, { active, classNames, className, ownerUid: loginUid, passwordLoginReady: true, loginKeyId: classLogin.key.id, loginValidAfter });
-        transaction.set(enrolmentRef, { email, studentId, active });
-      }
-      return { id: studentId, ...before, active, classNames, className, ownerUid: loginUid, passwordLoginReady: true, loginKeyId: classLogin.key.id, loginValidAfter, cloud: true };
+      throw existingStudentError(email, studentId);
     } else {
       const profile = {
         nickname, className, classNames: className ? [className] : [], email, ownerUid: loginUid, passwordLoginReady: true, loginKeyId: classLogin.key.id, loginValidAfter: 0, active: true,
@@ -469,6 +479,7 @@ export async function editStudent(id, nickname, className) {
   if (!nickname || nickname.length > 32) throw new Error("Enter a student name up to 32 characters.");
   const original = await getStudent(id);
   if (!original || original.deleting) throw new Error("This student is unavailable or being deleted.");
+  if (original.claimPending) throw new Error("A student move is in progress. Finish that move before editing this record.");
   requireManagedStudent(original);
   requireOwnClass(className);
   const moving = className !== original.className;
@@ -531,7 +542,7 @@ export async function finishClassPasswordChange(id, onProgress = () => {}) {
     for (const document of page.docs) {
       const profile = document.data();
       validAfter = Math.max(validAfter, profile.loginValidAfter || 0);
-      if (profile.deleting || profile.loginKeyId === key.id) continue;
+      if (profile.deleting || profile.claimPending || profile.loginKeyId === key.id) continue;
       const uid = await updateLogin(profile.email, key, profile, true);
       const changedAt = await dataApi.runTransaction(db, async transaction => {
         const current = await transaction.get(document.ref);

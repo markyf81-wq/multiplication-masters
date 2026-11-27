@@ -203,6 +203,18 @@ export async function addStudent(nickname, className, email) {
   return cacheProfile(profile);
 }
 
+export async function lookupStudentEnrolment(email) {
+  requireTeacher();
+  return store.cloud.lookupStudentEnrolment(email);
+}
+
+export async function claimStudent(email, className, studentId) {
+  requireTeacher();
+  const profile = await store.cloud.claimStudent(email, className, studentId);
+  invalidateReads("students:");
+  return cacheProfile(profile);
+}
+
 export async function students(after = null) {
   requireTeacher();
   const result = await cachedRead(`students:${after?.id || "first"}`, () => store.cloud.listStudents(after));

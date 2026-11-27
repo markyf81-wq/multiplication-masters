@@ -2,6 +2,8 @@ import { TABLES, newGame, currentCard, markFlash, markRetry, startQuiz, markQuiz
 import * as data from "./store.js";
 import { renderReadme } from "./guide.js";
 import { parseStudentRows } from "./student-import.js";
+import { prepareImportPlan, importOperations } from "./import-plan.js";
+import { chooseStudentMove } from "./student-claim-dialog.js";
 import { renderTeacherResults } from "./results.js";
 import { medalArt, medalFor } from "./medals.js";
 import { publicAppUrl } from "../config.js";
@@ -21,7 +23,7 @@ const state = {
   teacherStudents: [], teacherCursor: null, teacherMore: false,
   filter: "", classFilter: "", saving: false, saveError: null,
   firstRoundSaving: false, firstRoundSaved: false, firstRoundError: null, firstRoundPromise: null,
-  importing: false, signingIn: false, teacherClasses: [], importBatch: null, importDraft: null, importPreview: null,
+  importing: false, signingIn: false, teacherClasses: [], importBatch: null, importDraft: null, importPreview: null, importPlan: null,
   teacherAccounts: [], teacherAccountCursor: null, teacherAccountMore: false,
   teacherAccountError: null, pendingTeacherAccess: null, changingTeacherAccess: false,
   pendingStudentAction: null, changingStudent: false, detailReturnRoute: "teacher",
@@ -275,7 +277,7 @@ async function renderTeacher(renderId) {
 function teacherInviteUrl(email) {
   const link = new URL("#teacher", publicAppUrl).href;
   const subject = "You're invited to Multiplication Masters";
-  const body = `Hi,\n\nYou've been added as a teacher in Multiplication Masters.\n\nOpen ${link}\n\nSign in with Google using ${email}. Create your class, then add students and view their results. Use Edit student to move students between your assigned classes. A super admin handles transfers from another teacher.\n\nThanks!`;
+  const body = `Hi,\n\nYou've been added as a teacher in Multiplication Masters.\n\nOpen ${link}\n\nSign in with Google using ${email}. Create your class, then add students and view their results. You can move students between your assigned classes, or add an existing email to confirm a move into your class.\n\nThanks!`;
   return `mailto:${encodeURIComponent(email)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
 }
 
@@ -331,7 +333,7 @@ function enhanceTeacherSetup() {
   const label = document.createElement("label");
   label.innerHTML = 'Email<input name="email" type="email" required maxlength="254" placeholder="student@school.example" autocomplete="off">';
   form.querySelector(".field-pair").after(label);
-  form.querySelector("p").textContent = "Adding a student also sets up their class-password login. Use Edit student to move students between your classes.";
+  form.querySelector("p").textContent = "Adding a student also sets up their class-password login. If the email already exists, you can choose a class and confirm a move.";
   if (!state.teacherClasses.length) {
     const notice = document.createElement("p");
     notice.className = "notice";
@@ -357,16 +359,38 @@ function showStudentImportForm() {
   if (studentImportDialog.open) studentImportDialog.querySelector("select").focus();
 }
 
+function moveClasses() {
+  return state.classRecords.filter(item => !item.deleting && !item.passwordUpdating);
+}
+
 function showStudentImportPreview() {
   const preview = state.importPreview;
-  const count = preview.students.length;
-  document.querySelector("#student-import-content").innerHTML = `<p><strong>Class ${esc(state.importDraft.className)}</strong> · ${count} student${count === 1 ? "" : "s"} ready</p>
-    ${preview.errors ? `<p class="notice" role="alert">Fix ${preview.errors} row${preview.errors === 1 ? "" : "s"} before importing.</p>` : ""}
-    ${preview.duplicates ? `<p class="small muted">${preview.duplicates} repeated email${preview.duplicates === 1 ? " is" : "s are"} skipped. The first row for each email is used.</p>` : ""}
-    ${!preview.rows.length ? '<p class="notice">Paste at least one student row below the optional header.</p>' : `<div class="scroll-table student-import-roster"><table><thead><tr><th>Row</th><th>Student name</th><th>Google email</th><th>Status</th></tr></thead><tbody>${preview.rows.map(row => `<tr class="${row.errors.length ? "import-row-error" : ""}"><td>${row.line}</td><td>${esc(row.nickname)}</td><td>${esc(row.email)}</td><td>${row.errors.length ? esc(row.errors.join(" ")) : row.duplicate ? "Duplicate · skipped" : "Ready"}</td></tr>`).join("")}</tbody></table></div>`}
-    <p class="small muted">${data.isSuperAdmin() ? "Existing accounts keep their name, results and medals and move into the selected class." : "Existing students in the selected class keep their records. Use Edit student for moves between your classes; ask a super admin for transfers from another teacher."}</p>
-    <div class="dialog-actions"><button class="button secondary" type="button" data-action="edit-student-import">Edit rows or class</button><button class="button" type="button" data-action="confirm-student-import" ${!count || preview.errors ? "disabled" : ""}>Import ${count} student${count === 1 ? "" : "s"}</button></div>`;
+  const choices = new Map((state.importPlan || []).map(item => [item.email, item]));
+  const classes = moveClasses();
+  document.querySelector("#student-import-content").innerHTML = `<p><strong>Class ${esc(state.importDraft.className)}</strong></p>
+    ${preview.errors ? `<p class="notice" role="alert">Fix ${preview.errors} invalid row${preview.errors === 1 ? "" : "s"} before importing.</p>` : ""}
+    ${preview.duplicates ? `<p class="small muted">${preview.duplicates} repeated email${preview.duplicates === 1 ? " is" : "s are"} skipped.</p>` : ""}
+    ${state.importPlan?.some(item => item.existing) ? `<div class="field-pair"><label>Move existing students to<select id="bulk-move-class">${classes.map(item => `<option value="${esc(item.name)}" ${item.name === (state.importDraft.moveClassName || state.importDraft.className) ? "selected" : ""}>${esc(item.name)}</option>`).join("")}</select></label><div class="dialog-actions"><button class="button secondary" type="button" data-action="move-import-conflicts" ${classes.length ? "" : "disabled"}>Select all to move</button><button class="text-link" type="button" data-action="skip-import-conflicts">Skip all existing</button></div></div>` : ""}
+    <div class="scroll-table student-import-roster"><table><thead><tr><th>Row</th><th>Name</th><th>Email</th><th>Action</th><th>Destination class</th></tr></thead><tbody>${preview.rows.map(row => {
+      const choice = choices.get(row.email);
+      const existing = choice?.existing && !row.duplicate && !row.errors.length;
+      return `<tr class="${row.errors.length ? "import-row-error" : ""}"><td>${row.line}</td><td>${esc(row.nickname)}</td><td>${esc(row.email)}</td><td>${row.errors.length ? esc(row.errors.join(" ")) : row.duplicate ? "Duplicate - skipped" : existing ? `<span class="small">Already enrolled${choice.existing.active === false ? " (disabled)" : ""}</span><select data-import-decision="${esc(row.email)}" aria-label="Action for ${esc(row.email)}"><option value="skip" ${choice.action === "skip" ? "selected" : ""}>Skip</option><option value="move" ${choice.action === "move" ? "selected" : ""}>Move student</option></select>` : choice ? "Add new student" : "Check rows"}</td><td>${existing ? `<select data-import-destination="${esc(row.email)}" aria-label="Destination for ${esc(row.email)}" ${choice.action === "skip" ? "disabled" : ""}>${classes.map(item => `<option value="${esc(item.name)}" ${choice.className === item.name ? "selected" : ""}>${esc(item.name)}</option>`).join("")}</select>` : esc(state.importDraft.className)}</td></tr>`;
+    }).join("")}</tbody></table></div>
+    <p class="small muted">Confirming a move removes the student from their current class and changes their login to the destination class password. Existing names, results and medals are kept. Disabled accounts stay disabled.</p>
+    <p id="import-selection-summary" role="status"></p><div class="dialog-actions"><button class="button secondary" type="button" data-action="edit-student-import">Edit rows or class</button><button class="button" type="button" data-action="confirm-student-import">Confirm import</button></div>`;
+  updateImportSelection();
   document.querySelector("#student-import-title").focus();
+}
+
+function updateImportSelection() {
+  const plan = state.importPlan || [];
+  const added = plan.filter(item => item.action === "add").length;
+  const moved = plan.filter(item => item.action === "move").length;
+  const skipped = plan.filter(item => item.action === "skip").length;
+  document.querySelector("#import-selection-summary").textContent = `${added} new, ${moved} to move, ${skipped} skipped.`;
+  const button = document.querySelector('[data-action="confirm-student-import"]');
+  button.disabled = !plan.length || !!state.importPreview.errors || !added && !moved;
+  button.textContent = moved ? `Import ${added} new and move ${moved}` : `Import ${added} student${added === 1 ? "" : "s"}`;
 }
 
 function addTeacherGuideLink() {
@@ -830,21 +854,30 @@ async function performStudentImport(batch) {
   const content = document.querySelector("#student-import-content");
   const closeButton = studentImportDialog.querySelector("[data-close-dialog]");
   closeButton.disabled = true;
-  content.innerHTML = `<p>Adding students to <strong>${esc(batch.className)}</strong>.</p><progress id="import-progress" max="${batch.students.length}" value="${batch.processed}" aria-label="Students imported"></progress><p id="import-status" role="status">${batch.processed} of ${batch.students.length} saved</p><p class="small muted">Keep this page open until the import finishes.</p>`;
+  content.innerHTML = `<p>Importing students...</p><progress id="import-progress" max="${batch.students.length}" value="${batch.processed}" aria-label="Students imported"></progress><p id="import-status" role="status">${batch.processed} of ${batch.students.length} saved</p><p class="small muted">Keep this dialog open until the import finishes.</p>`;
   try {
     while (batch.processed < batch.students.length) {
       const student = batch.students[batch.processed];
-      await data.addStudent(student.nickname, batch.className, student.email);
+      if (student.action === "move") await data.claimStudent(student.email, student.className, student.studentId);
+      else {
+        try { await data.addStudent(student.nickname, student.className, student.email); }
+        catch (error) {
+          if (error.code !== "student/already-enrolled") throw error;
+          const moved = await chooseStudentMove({ email: student.email, studentId: error.studentId, className: student.className,
+            classes: moveClasses(), data, onBusy: value => { state.adminBusy = value; } });
+          if (!moved) batch.skipped++;
+        }
+      }
       batch.processed++;
       document.querySelector("#import-progress").value = batch.processed;
       document.querySelector("#import-status").textContent = `${batch.processed} of ${batch.students.length} saved`;
     }
     state.importing = false;
     studentImportDialog.close();
-    toast(`${batch.students.length} student account${batch.students.length === 1 ? " is" : "s are"} ready in ${batch.className}.`);
+    toast(`Import complete. ${batch.skipped} student${batch.skipped === 1 ? "" : "s"} skipped.`);
     navigate("teacher");
   } catch (error) {
-    content.innerHTML = `<p class="notice" role="alert">${batch.processed} of ${batch.students.length} students saved. ${esc(errorMessage(error))}</p><p class="small muted">Retry to continue this import. Accounts and progress won’t be duplicated.</p><button class="button" type="button" data-action="retry-student-import">Retry import</button>`;
+    content.innerHTML = `<p class="notice" role="alert">${batch.processed} of ${batch.students.length} finished. ${esc(errorMessage(error))}</p><p class="small muted">Retry to continue. Existing accounts and progress are preserved.</p><button class="button" type="button" data-action="retry-student-import">Retry import</button>`;
   } finally { state.importing = false; closeButton.disabled = false; }
 }
 
@@ -904,15 +937,30 @@ async function handleAction(action, button) {
     if (!data.store.teacher) return;
     state.importDraft = { className: state.classFilter || (state.teacherClasses.length === 1 ? state.teacherClasses[0].name : ""), text: "" };
     state.importPreview = null;
+    state.importPlan = null;
     state.importBatch = null;
     showStudentImportForm();
     studentImportDialog.showModal();
     return;
   }
   if (action === "edit-student-import") { if (!state.importing) showStudentImportForm(); return; }
+  if (action === "move-import-conflicts" || action === "skip-import-conflicts") {
+    if (state.importing || !state.importPlan) return;
+    const target = document.querySelector("#bulk-move-class")?.value;
+    if (action === "move-import-conflicts" && !moveClasses().some(item => item.name === target)) return;
+    state.importDraft.moveClassName = target;
+    for (const item of state.importPlan) if (item.existing) {
+      item.action = action === "move-import-conflicts" ? "move" : "skip";
+      if (item.action === "move") item.className = target;
+    }
+    showStudentImportPreview();
+    return;
+  }
   if (action === "confirm-student-import") {
     if (state.importing || !data.store.teacher || !state.importDraft || !state.importPreview?.students.length || state.importPreview.errors) return;
-    state.importBatch = { className: state.importDraft.className, students: state.importPreview.students, processed: 0 };
+    const operations = importOperations(state.importPlan || []);
+    if (!operations.length) return;
+    state.importBatch = { students: operations, processed: 0, skipped: state.importPlan.length - operations.length };
     await performStudentImport(state.importBatch);
     return;
   }
@@ -1038,8 +1086,25 @@ document.addEventListener("submit", async event => {
     state.importDraft = { className, text: String(fields.get("rows") || "") };
     try {
       state.importPreview = parseStudentRows(state.importDraft.text);
+      state.importPlan = null;
+      if (!state.importPreview.errors) {
+        state.importing = true;
+        const close = studentImportDialog.querySelector("[data-close-dialog]");
+        close.disabled = true;
+        const content = document.querySelector("#student-import-content");
+        content.innerHTML = '<p role="status">Checking existing students...</p>';
+        try {
+          state.importPlan = await prepareImportPlan(state.importPreview.students, className,
+            address => data.lookupStudentEnrolment(address), (done, total) => { content.querySelector("p").textContent = `Checking students: ${done} of ${total}`; });
+        } finally { state.importing = false; close.disabled = false; }
+      }
       showStudentImportPreview();
-    } catch (error) { toast(errorMessage(error)); }
+    } catch (error) {
+      showStudentImportForm();
+      const notice = document.createElement("p");
+      notice.className = "notice"; notice.setAttribute("role", "alert"); notice.textContent = errorMessage(error);
+      document.querySelector("#student-import-content").prepend(notice);
+    }
     return;
   }
   const nickname = String(fields.get("nickname") || "").trim();
@@ -1061,7 +1126,11 @@ document.addEventListener("submit", async event => {
       navigate("teacher");
     }
   } catch (error) {
-    if (form.id === "student-form" && form.isConnected) {
+    if (form.id === "student-form" && error.code === "student/already-enrolled") {
+      const moved = await chooseStudentMove({ email, studentId: error.studentId, className, classes: moveClasses(), data,
+        onBusy: value => { state.adminBusy = value; } });
+      if (moved) { toast(`${moved.nickname} has been moved to ${moved.className}.`); navigate("teacher"); }
+    } else if (form.id === "student-form" && form.isConnected) {
       let notice = form.querySelector('[data-student-error]');
       if (!notice) { notice = document.createElement("p"); notice.className = "notice"; notice.dataset.studentError = ""; notice.setAttribute("role", "alert"); form.append(notice); }
       notice.textContent = errorMessage(error);
@@ -1117,6 +1186,18 @@ document.addEventListener("compositionend", event => {
   }
 });
 document.addEventListener("change", event => {
+  const email = event.target.dataset.importDecision || event.target.dataset.importDestination;
+  if (email && state.importPlan && !state.importing) {
+    const item = state.importPlan.find(student => student.email === email);
+    if (!item) return;
+    if (event.target.dataset.importDecision) {
+      item.action = event.target.value;
+      const destination = [...studentImportDialog.querySelectorAll("[data-import-destination]")].find(field => field.dataset.importDestination === email);
+      destination.disabled = item.action !== "move";
+      if (item.action === "move") item.className = destination.value;
+    } else item.className = event.target.value;
+    updateImportSelection();
+  }
   if (event.target.id === "class-filter") { state.classFilter = event.target.value; renderStudentList(); }
 });
 document.querySelector("#profile-button").addEventListener("click", () => openAccount());
@@ -1131,6 +1212,7 @@ studentImportDialog.addEventListener("cancel", event => { if (state.importing) e
 studentImportDialog.addEventListener("close", () => {
   state.importDraft = null;
   state.importPreview = null;
+  state.importPlan = null;
   state.importBatch = null;
   document.querySelector("#student-import-content").replaceChildren();
 });
