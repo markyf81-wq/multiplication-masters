@@ -39,8 +39,11 @@ service cloud.firestore {
     }
 
     function teacher() {
-      return signedIn()
+      // Password students cannot be teachers. Reject that branch before running
+      // their full enrolment validation again during a game-save transaction.
+      return request.auth != null
         && request.auth.token.firebase.sign_in_provider == 'google.com'
+        && signedIn()
         && exists(/databases/$(database)/documents/teachers/$(request.auth.token.email.lower()))
         && get(/databases/$(database)/documents/teachers/$(request.auth.token.email.lower())).data.enabled == true
         && get(/databases/$(database)/documents/teachers/$(request.auth.token.email.lower())).data.get('deleting', false) == false;
@@ -385,8 +388,8 @@ service cloud.firestore {
               || (resource.data.ownerUid == null && request.resource.data.ownerUid is string && request.resource.data.get('passwordLoginReady', false) == true))
             && (request.resource.data.className == resource.data.className || availableClass(request.resource.data.className))
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['nickname', 'className', 'classNames', 'medals', 'summary', 'active', 'deleting', 'ownerUid', 'passwordLoginReady', 'loginKeyId', 'loginValidAfter']))
-          || (signedIn() && enrolled(studentId) && resource.data.email == request.auth.token.email.lower()
-            && request.auth.token.firebase.sign_in_provider == 'google.com'
+          || (request.auth != null && request.auth.token.firebase.sign_in_provider == 'google.com'
+            && signedIn() && enrolled(studentId) && resource.data.email == request.auth.token.email.lower()
             && resource.data.ownerUid == null && request.resource.data.ownerUid == request.auth.uid
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['ownerUid']))
           || (ownsStudent(studentId) && request.resource.data.ownerUid == resource.data.ownerUid
