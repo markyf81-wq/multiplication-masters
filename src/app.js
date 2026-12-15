@@ -6,6 +6,7 @@ import { prepareImportPlan, importOperations } from "./import-plan.js";
 import { chooseStudentMove } from "./student-claim-dialog.js";
 import { renderTeacherResults } from "./results.js";
 import { medalArt, medalFor } from "./medals.js";
+import { celebrateMastery, hasAllMedals } from "./celebration.js";
 import { publicAppUrl } from "../config.js";
 import { mountClassAdmin } from "./class-admin.js";
 import { classNamesFor, classLabel, matchesClass, UNASSIGNED_CLASS, classOptionLabel } from "./student-profile.js";
@@ -142,6 +143,7 @@ function renderHome() {
   main.innerHTML = `
     <section class="page-heading play-heading"><div><h1>Pick your <span>times table!</span></h1><p class="muted">${profile?.teacher ? "Teacher play: rewards saved, game results not recorded." : "12 cards. 5 seconds per answer."}</p></div><span class="heading-character" aria-hidden="true">${medalArt(state.table, false)}</span></section>
     ${profile ? homeMedals(profile) : ""}
+    ${hasAllMedals(profile) ? `<section class="mastery-home"><span class="mastery-home-trophy" aria-hidden="true">${icons.trophy}</span><div><h2>Multiplication Master!</h2><p>All 12 medals earned.</p></div><button class="button" type="button" data-action="celebrate-mastery">Celebrate again</button></section>` : ""}
     ${!profile ? `<section class="notice">Sign in with an approved account to play.<button class="button" type="button" data-action="account">${data.store.user ? "Switch account" : "Sign in"}</button></section>` : ""}
     <section class="play-layout" id="table-picker" aria-labelledby="table-heading">
       <div class="table-panel"><div class="section-heading"><h2 id="table-heading">Choose a times table</h2></div>
@@ -175,8 +177,8 @@ function medalShelf(profile, compact = false) {
 function renderMedals() {
   const profile = data.playerProfile();
   if (!profile) { main.innerHTML = '<section class="empty-state"><h1>My medals</h1><p>Sign in to view your medals.</p><button class="button" type="button" data-action="account">Sign in</button></section>'; return; }
-  const complete = medalCount(profile) === 12;
-  main.innerHTML = `<section class="page-heading"><h1>My medal collection</h1><p>Get 12/12 flashcards correct, then at least 19/20 in the quiz.</p></section><section class="panel medal-panel"><h2>${medalCount(profile)} of 12 medals</h2>${medalShelf(profile)}<div class="trophy-panel ${complete ? "earned" : ""}"><span class="trophy-drawing" aria-hidden="true">${icons.trophy}</span><div><h2>${complete ? "Trophy earned" : "Trophy"}</h2><p>Earn all 12 medals to complete the game.</p></div><strong>${medalCount(profile)} / 12</strong></div><button class="button" type="button" data-link="play">Choose a table</button></section>`;
+  const complete = hasAllMedals(profile);
+  main.innerHTML = `<section class="page-heading"><h1>My medal collection</h1><p>Get 12/12 flashcards correct, then at least 19/20 in the quiz.</p></section><section class="panel medal-panel"><h2>${medalCount(profile)} of 12 medals</h2>${medalShelf(profile)}<div class="trophy-panel ${complete ? "earned" : ""}"><span class="trophy-drawing" aria-hidden="true">${icons.trophy}</span><div><h2>${complete ? "Trophy earned" : "Trophy"}</h2><p>${complete ? "All 12 tables mastered!" : "Earn all 12 medals to complete the game."}</p></div>${complete ? '<button class="button" type="button" data-action="celebrate-mastery">Celebrate again</button>' : `<strong>${medalCount(profile)} / 12</strong>`}</div><button class="button" type="button" data-link="play">Choose a table</button></section>`;
 }
 
 function loadingPage(title) {
@@ -769,6 +771,7 @@ async function completeGame() {
   state.locked = true;
   state.saving = true;
   state.saveError = null;
+  const previouslyMastered = hasAllMedals(data.playerProfile());
   const record = finishGame(state.game);
   renderResults();
   main.focus({ preventScroll: true });
@@ -779,17 +782,20 @@ async function completeGame() {
   state.saveError = saveError;
   state.saving = false;
   updateHeader();
-  if (state.route === "game" && state.game?.id === record.id) renderResults();
+  if (state.route === "game" && state.game?.id === record.id) {
+    renderResults();
+    if (!saveError && !previouslyMastered && hasAllMedals(data.playerProfile())) celebrateMastery(data.playerProfile());
+  }
 }
 
 function renderResults() {
   const game = state.game;
   const stats = gameStats(game);
   const profile = data.playerProfile();
-  const trophy = medalCount(profile) === 12;
+  const trophy = hasAllMedals(profile);
   const headline = stats.medal ? (trophy ? "Trophy earned!" : medalFor(game.table).name) : "Game complete";
   const quizMessage = game.quiz && !stats.medal ? game.quiz.endedBecause === "mistakes" ? "Quiz ended: two incorrect answers." : "Quiz ended: time ran out." : "";
-  main.innerHTML = `<section class="results-heading">${stats.medal ? `<span class="earned-medal-art" aria-hidden="true">${medalArt(game.table)}</span>` : ""}<h1>${esc(headline)}</h1>${quizMessage ? `<p>${quizMessage}</p>` : ""}</section><section class="summary-grid results-stats">${summaryCard("Got it", stats.correct, "First round", "check")}${summaryCard("Not yet", stats.notYet, "First round", "retry")}${summaryCard("Average time", seconds(stats.averageMs), "Includes timeouts", "clock")}${summaryCard(game.quiz ? "Quiz result" : "Retry attempts", game.quiz ? `${game.quiz.correct}<small>/20</small>` : stats.retries, game.quiz ? `${seconds(game.quiz.durationMs)} · ${stats.medal ? "Passed" : "Not passed"}` : "", game.quiz ? "medal" : "retry")}</section><section class="panel results-panel"><h2>Card results</h2><div class="result-facts">${[...game.cards].sort((a, b) => a.multiplier - b.multiplier).map(card => `<div class="result-fact ${card.initialCorrect ? "first-time" : "practised"}"><span>${game.table} × ${card.multiplier} = <strong>${game.table * card.multiplier}</strong></span><small>${card.initialCorrect ? "First try" : `${card.retries.length} retry attempt${card.retries.length === 1 ? "" : "s"}`}</small></div>`).join("")}</div><p class="save-status ${state.saveError ? "notice" : ""}" id="save-status" role="status">${state.saving ? (profile?.teacher ? "Saving rewards..." : "Saving results…") : state.saveError ? `Save not confirmed. Keep this page open and retry. ${esc(state.saveError)}` : profile?.teacher ? (stats.medal ? "Medal saved. Teacher game results are not recorded." : "Teacher game results are not recorded.") : "Results saved."}</p>${state.saveError ? '<button type="button" class="text-link" data-action="sync">Retry cloud save</button>' : ""}<div class="results-actions"><button class="button" type="button" data-link="play">Back to tables</button>${profile?.teacher ? '<button class="button secondary" type="button" data-link="medals">My medals</button>' : '<button class="button secondary" type="button" data-link="progress">My progress</button>'}</div></section>`;
+  main.innerHTML = `<section class="results-heading">${stats.medal ? `<span class="earned-medal-art" aria-hidden="true">${medalArt(game.table)}</span>` : ""}<h1>${esc(headline)}</h1>${quizMessage ? `<p>${quizMessage}</p>` : ""}</section><section class="summary-grid results-stats">${summaryCard("Got it", stats.correct, "First round", "check")}${summaryCard("Not yet", stats.notYet, "First round", "retry")}${summaryCard("Average time", seconds(stats.averageMs), "Includes timeouts", "clock")}${summaryCard(game.quiz ? "Quiz result" : "Retry attempts", game.quiz ? `${game.quiz.correct}<small>/20</small>` : stats.retries, game.quiz ? `${seconds(game.quiz.durationMs)} · ${stats.medal ? "Passed" : "Not passed"}` : "", game.quiz ? "medal" : "retry")}</section><section class="panel results-panel"><h2>Card results</h2><div class="result-facts">${[...game.cards].sort((a, b) => a.multiplier - b.multiplier).map(card => `<div class="result-fact ${card.initialCorrect ? "first-time" : "practised"}"><span>${game.table} × ${card.multiplier} = <strong>${game.table * card.multiplier}</strong></span><small>${card.initialCorrect ? "First try" : `${card.retries.length} retry attempt${card.retries.length === 1 ? "" : "s"}`}</small></div>`).join("")}</div><p class="save-status ${state.saveError ? "notice" : ""}" id="save-status" role="status">${state.saving ? (profile?.teacher ? "Saving rewards..." : "Saving results…") : state.saveError ? `Save not confirmed. Keep this page open and retry. ${esc(state.saveError)}` : profile?.teacher ? (stats.medal ? "Medal saved. Teacher game results are not recorded." : "Teacher game results are not recorded.") : "Results saved."}</p>${state.saveError ? '<button type="button" class="text-link" data-action="sync">Retry cloud save</button>' : ""}<div class="results-actions">${trophy ? '<button class="button" type="button" data-action="celebrate-mastery">Celebrate again</button>' : ""}<button class="button" type="button" data-link="play">Back to tables</button>${profile?.teacher ? '<button class="button secondary" type="button" data-link="medals">My medals</button>' : '<button class="button secondary" type="button" data-link="progress">My progress</button>'}</div></section>`;
 }
 
 function openAccount() {
@@ -882,6 +888,7 @@ async function performStudentImport(batch) {
 }
 
 async function handleAction(action, button) {
+  if (action === "celebrate-mastery") { celebrateMastery(data.playerProfile()); return; }
   if (action === "refresh-teacher-data") { await data.refreshTeacherData(); await render(); return; }
   if (action === "retry-first-round-save") { if (gameSessionIsValid() && state.game.firstRound) await saveFirstRoundNow(state.game); return; }
   if (action === "cancel-student-management") { if (!state.changingStudent) studentManageDialog.close(); return; }
@@ -1010,9 +1017,13 @@ async function handleAction(action, button) {
     button.disabled = true;
     try {
       if (!state.game || state.stage !== "complete") return;
+      const previouslyMastered = hasAllMedals(data.playerProfile());
       await data.saveGame(state.game);
       state.saveError = null;
-      if (state.route === "game" && state.game?.id === gameId) renderResults();
+      if (state.route === "game" && state.game?.id === gameId) {
+        renderResults();
+        if (!previouslyMastered && hasAllMedals(data.playerProfile())) celebrateMastery(data.playerProfile());
+      }
       toast("Your results are saved to your account.");
     } finally { if (button.isConnected) button.disabled = false; }
   }

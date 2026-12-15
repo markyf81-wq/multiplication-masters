@@ -981,6 +981,47 @@ input:not(#answer):focus-visible, select:focus-visible, textarea:focus-visible, 
 .class-admin-dialog .admin-status { margin: 20px 0 0; }
 .teacher-access-panel td:last-child .danger-link { margin-left: 16px; }
 .details-chevron { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; flex: 0 0 24px; line-height: 1; }
+
+/* A replayable trophy celebration, using the existing medal artwork. */
+.mastery-home { display: flex; align-items: center; gap: 22px; margin: 0 0 28px; padding: 22px 28px; border: 3px solid var(--ink); border-radius: 24px; background: #ffec96; box-shadow: 0 6px 0 #e3ce89; }
+.mastery-home-trophy { width: 60px; height: 68px; flex-shrink: 0; }
+.mastery-home > div { flex: 1; }
+.mastery-home h2 { margin: 0 0 3px; }
+.mastery-home p { margin: 0; }
+dialog.mastery-celebration { width: min(740px, calc(100vw - 28px)); max-height: calc(100dvh - 28px); padding: 0; border: 4px solid var(--ink); border-radius: 32px; background: #fffaf0; overflow-x: hidden; overflow-y: auto; box-shadow: 0 10px 0 #30234d, 0 30px 100px #30234d66; }
+.mastery-celebration::backdrop { background: #30234da8; backdrop-filter: blur(6px); }
+.mastery-content { position: relative; padding: 28px 40px 22px; text-align: center; background: radial-gradient(ellipse at 50% 24%, #ffedab 0, #fffaf0 58%); }
+.mastery-close { position: absolute; right: 15px; top: 15px; display: grid; place-items: center; width: 38px; height: 38px; padding: 10px; border: 0; border-radius: 50%; background: #e8ddff; z-index: 2; }
+.mastery-close svg { fill: none; stroke: var(--ink); stroke-width: 3; stroke-linecap: round; }
+.mastery-badge { display: inline-block; margin: 0 30px 4px; padding: 6px 14px; border: 2px solid #ad8125; border-radius: 99px; background: #fff0a4; color: #62420d; font-size: .75rem; font-weight: 900; letter-spacing: .07em; }
+.mastery-trophy { width: 220px; height: 186px; margin: 0 auto; transform-origin: 50% 85%; animation: mastery-pop .65s ease-out both; }
+.mastery-celebration h2 { margin: 0 0 10px; font-size: clamp(2rem, 6vw, 3.4rem); line-height: 1.06; color: #5030a1; }
+.mastery-name { margin: 0 auto 6px; max-width: 530px; font-size: 1.15rem; font-weight: 900; line-height: 1.4; overflow-wrap: anywhere; }
+#mastery-description { margin: 0 0 16px; font-size: .95rem; }
+.mastery-medals { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 4px; margin: 0 auto 22px; padding: 13px 10px 8px; border: 2px solid #d9c8f5; border-radius: 20px; background: #f1e9ff; }
+.mastery-medals > span { min-width: 0; aspect-ratio: 120 / 134; }
+.mastery-actions { display: flex; justify-content: center; gap: 14px; flex-wrap: wrap; }
+.mastery-replay-note { margin: 17px 0 0; font-size: .8rem; color: var(--muted); }
+.mastery-confetti { position: absolute; inset: 0; overflow: hidden; pointer-events: none; border-radius: inherit; }
+.mastery-confetti i { position: absolute; top: -30px; left: var(--x); width: 9px; height: 15px; background: var(--colour); border-radius: 2px; animation: mastery-confetti-fall var(--fall) var(--delay) ease-in both; }
+.mastery-confetti i:nth-child(3n) { border-radius: 50%; width: 11px; height: 11px; }
+@keyframes mastery-pop { 0% { transform: scale(.5) rotate(-12deg); opacity: 0; } 65% { transform: scale(1.08) rotate(5deg); } 100% { transform: scale(1) rotate(0); opacity: 1; } }
+@keyframes mastery-confetti-fall { from { transform: translateY(0) rotate(0); opacity: 1; } to { transform: translate(var(--drift), 850px) rotate(600deg); opacity: 0; } }
+@media (max-width: 620px) {
+  .mastery-home { gap: 14px; padding: 18px; flex-wrap: wrap; }
+  .mastery-home .button { width: 100%; }
+  .mastery-home h2 { font-size: 1.15rem; }
+  .mastery-content { padding: 26px 18px 20px; }
+  .mastery-badge { font-size: .6rem; margin-top: 10px; }
+  .mastery-trophy { width: 175px; height: 148px; }
+  .mastery-name { font-size: 1rem; }
+  .mastery-medals { grid-template-columns: repeat(6, minmax(0, 1fr)); padding-inline: 15px; }
+  .mastery-actions .button { flex: 1 1 160px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mastery-trophy { animation: none; }
+  .mastery-confetti { display: none; }
+}
 @media (max-width: 620px) {
   .report-date-range { grid-column: 1 / -1; gap: 12px; }
 }
